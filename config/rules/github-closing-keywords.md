@@ -1,0 +1,25 @@
+# GitHub Closing Keywords
+
+Context: a PR that replaced a Renovate PR explained, in its description, that Renovate "closes #N itself" once the replacement merged. `closes #N` is a GitHub closing keyword, so merging the replacement closed the Renovate PR at once, in the very section that asked reviewers not to close it by hand. The closed PR's timeline named the merged PR as the closer and attributed the close to whoever clicked merge.
+
+## What triggers it
+
+- **Keywords:** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, in any case, with or without a trailing colon, directly before a reference (`#N` or `owner/repo#N`).
+- **Where:** a PR description or a commit message. It takes effect when that PR, or the commit, lands on the default branch ([GitHub docs](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)).
+- **Pull requests close too, not only issues.** The docs only spell this out for a keyword pointing at a PR comment, but a plain `closes #N` naming a PR closed that PR on merge (observed 2026-12).
+- **Ordinary prose walks into it:** "and closes #N itself", "which fixes #N", "this resolves #N's flake".
+
+## Rules
+
+1. **Put a closing keyword directly before `#N` only when I want GitHub to close `#N` on merge.** Otherwise put the reference first or use another verb: "#N gets closed by Renovate", "Renovate will shut that PR (#N)", "supersedes #N", "relates to #N".
+2. **Grep every PR description and commit message before publishing.** A hit is either intended (keep it) or a sentence to reword:
+
+   ```sh
+   grep -inE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]*([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+' <file>
+   ```
+
+3. **Editing the text after merge does not undo the close.** If the close was wrong, reopen deliberately (first check what reopening means to any bot that manages the item; Renovate, for one, matches closed PRs by branch name and title), and fix the wording so the record stays accurate.
+
+**Why:** the keyword fires silently at merge time, long after the text was written and reviewed, and a sentence describing something closing reads as harmless prose to every reviewer.
+
+Related: [`temp-file-path-discipline`](temp-file-path-discipline.md) (read outward artifacts back after creating them), [`self-correction-loop`](self-correction-loop.md) (this rule came from a correction).
