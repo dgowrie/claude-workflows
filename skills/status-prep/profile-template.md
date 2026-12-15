@@ -33,7 +33,7 @@ Local checkout: <path>
 - Cut: <how a release is made, and how to read its date>
 - Version per environment: <file or API per environment, and the field to read>
 - Deploy runs: <workflow, and how to list its runs>
-- Stuck-stage signal: <what a stalled promotion looks like>
+- Stuck-stage signal: <what a stalled promotion looks like, and how long a normal one takes>
 
 ## Flags
 - Per environment: <paths or API>

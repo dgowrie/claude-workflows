@@ -14,9 +14,9 @@ A **status page** is one private artifact per area. For a given week it answers 
 | --- | --- |
 | `area` | Load that area's status profile. |
 | `owner/repo ...` | With a profile: add these repos as adjacent. Without one: an ad hoc scope from these repos alone. |
-| `for <date>` | The week being prepped. Default: today. |
+| `for <date>` | The date being prepped for. A past date ends the window there (step 2); meetings and out-of-office blocks are read from it. Default: today. |
 | `focus <concern>` | A feature, epic, label, milestone or one category (deploys, reviews, goals). Gather it at full depth and everything else as one-line summaries; the headline and asks come from the focus. |
-| `meetings <names>` | Prep only these meetings. Default: the profile's meetings on the calendar in the next five working days. |
+| `meetings <names>` | Prep only these meetings. Default: the profile's meetings on the calendar in the five working days starting on the `for` date. |
 | `new` | Create a new artifact instead of refreshing the profile's. |
 
 Plain requests map onto the same options: "prep my manager 1:1, focus on onboarding" is `meetings` plus `focus`.
@@ -25,20 +25,20 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
 
 1. **Scope.** Find the profile, first hit wins: a path in the request; a project memory that points to the area's profile. No profile but a repo given: scope to that repo and skip what it can't source. Neither: build a profile from the template, asking only for what discovery can't find, and confirm it with the user before saving. Done when every gather category below has a source or is marked skipped with the reason.
 
-2. **Clock and prior page.** Read the clock (`date`, with the zone) and take every time on the page from it. Read the live artifact: its version id, its snapshot date (the window starts there; default seven days back), its look, and its numbered asks. Done when the prior asks are listed.
+2. **Clock and prior page.** Read the clock (`date`, with the zone) and take every time on the page from it. Read the live artifact: its version id, its snapshot time, its look, and its numbered asks. Set the window: it ends now, or at the end of the `for` date when that is earlier, and starts seven days before its end, or at the prior snapshot when that is earlier (no prior page: seven days). A second refresh in the same week then keeps the week's earlier work, and a long gap loses nothing. Done when the window is set and the prior asks are listed.
 
 3. **Gather** each category for the window. The categories are independent: when three or more are heavy, fan out to subagents that return facts with a label and a link each, not prose. Label every claim **Verified** (checked at the source this run), **Inferred** (say from what) or **Assumed**. A fact carried from the prior page or from memory is checked again or marked with its date. Done when every category is gathered or skipped with a reason and every fact has a label and a link.
 
    | Category | Collect |
    | --- | --- |
    | Code | The owner's PRs merged in the window; open PRs with draft or ready state, review state, who's requested and last update; PRs waiting on the owner's review, with age; issues behind the goals, with assignee and linked PR. |
-   | Local work | Branches with uncommitted changes, unpushed commits or no upstream: `git worktree list` and `git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads/`. |
-   | Releases | The latest release and its date, the open release PR, the version in every environment from the deploy source, and deploy runs in the window with their result. A run that succeeded while an environment didn't move is a stuck stage: name where it's probably waiting and label it Inferred. |
+   | Local work | Worktrees with uncommitted changes, and branches with unpushed commits or no upstream. In the profile's local checkout: `git worktree list`, then `git status --porcelain` in each worktree (skip any marked `prunable`), and `git for-each-ref --format='%(refname:short) %(upstream:short) %(upstream:track)' refs/heads/`. An empty upstream means none; `[gone]` means the remote branch was deleted, often by a merge, not that work is unpushed. A session isolated to one worktree marks the other checkouts' status skipped. |
+   | Releases | The latest release and its date, the open release PR, the version in every environment from the deploy source, and deploy runs in the window with their result. A successful run whose environment still shows an older version than the one it deployed may be a stuck stage. A rerun or no-op of the version already there isn't, and neither is a run still inside the normal wait the profile's stuck-stage signal gives. Read the run's target from its inputs or logs; if you can't, say so instead of calling it stuck. With a signal, name where it's probably waiting, Verified when checked at its source and Inferred otherwise; without one, report `not moved since <run time>`, Inferred. |
    | Flags | Each profile flag's value per environment, and flag changes in the window. |
    | Goals | Every goal in the tracker with owners and status. For each of the owner's goals, what's true now, checked against code, flags and releases rather than the tracker's status. |
    | Constraints | Deploy freezes, release trains and deadlines: the announcement, the gate that enforces it, and whether that gate is merged. |
    | Chat | In the profile's channels: decisions, asks to the owner, announcements, availability posts and threads the owner started. Read a thread before calling an ask in it open. |
-   | Calendar | The meetings to prep, and the owner's out-of-office blocks for the next month, so a missing absence block can be named. |
+   | Calendar | The meetings to prep, and the owner's out-of-office blocks for the month starting on the `for` date, so a missing absence block can be named. |
    | Team | Who's out and until when, with the source: a post, the calendar or the user. |
    | Live state | The rollout notes, handoffs and trackers the profile names. Re-verify each fact taken from them. |
    | Adjacent | In adjacent repos, the owner's merged and open PRs only. |
@@ -47,7 +47,7 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
 
 5. **Write** in the owner's first person and voice (the `my-writing-style` skill, when present). A refresh keeps the prior page's look; a new page follows the artifacts design guide. Top down:
    - **Headline:** the week's finding as one sentence, not a label ("Four working days to the freeze, and my goals haven't started").
-   - **Meta:** snapshot time, sources, and what the labels mean.
+   - **Meta:** snapshot time, the window, sources, and what the labels mean.
    - **Chips:** the version per environment; key dates (meetings, freezes, absences).
    - **Callout:** only for a constraint that shapes the whole week.
    - **Bring to the table:** the numbered asks. Each has a title, a state pill, what's true (labeled) and the recommendation or decision needed.
