@@ -542,6 +542,7 @@ def main():
     # empty while one is outstanding, so an adapter reading either double-requests.
     # A human collaborator whose login contains "copilot" would otherwise read as
     # a pending bot request, which parks the loop in wait instead of re-requesting.
+    # TODO: detect a full reviewRequests page, which can hide Copilot's request (#191)
     pending = [
         node["requestedReviewer"]["login"]
         for node in pr["reviewRequests"]["nodes"]
@@ -625,19 +626,18 @@ def main():
         # event is newer than the review, or the window cannot tell, matters at
         # max_rounds: it is the only hint that the flag itself may be stuck. Never
         # "re-request" here: that is the double-request trap.
+        stale_flag = ("the flag may be stale. Wait for the new review; if it is still "
+                      "pending at max_rounds, report the stuck request.")
         if latest_request is UNKNOWN:
-            print("\nNOT APPLICABLE: a Copilot request is pending, and the truncated request "
-                  "window cannot show which request the review at head answers; the flag "
-                  "may be stale. Wait for the new review; if it is still pending at "
-                  "max_rounds, report the stuck request.")
-        elif latest_request is None or at_head_submitted > latest_request:
-            print("\nNOT APPLICABLE: a Copilot request is pending, but no Copilot request "
-                  "event is newer than the review at head, so the flag may be stale. "
-                  "Wait for the new review; if it is still pending at max_rounds, report "
-                  "the stuck request.")
+            reason = ("and the truncated request window cannot show which request the "
+                      f"review at head answers; {stale_flag}")
+        # A tie counts as no newer event: one-second timestamps cannot order it.
+        elif latest_request is None or at_head_submitted >= latest_request:
+            reason = ("but no Copilot request event is newer than the review at head, so "
+                      f"{stale_flag}")
         else:
-            print("\nNOT APPLICABLE: a Copilot request is pending, so the review at head "
-                  "answers an earlier one. Wait for the new review.")
+            reason = "so the review at head answers an earlier one. Wait for the new review."
+        print(f"\nNOT APPLICABLE: a Copilot request is pending, {reason}")
         return NOT_APPLICABLE
     if latest_request is UNKNOWN:
         print("\nNOT APPLICABLE: the request window holds no Copilot request but is "
@@ -650,6 +650,9 @@ def main():
               "request, so it answers an earlier one. Nothing is pending: re-request.")
         return NOT_APPLICABLE
     inline, count, labels, parsed, undeclared, overview_reasons = at_head
+    # Every review on the head commit prints as AT HEAD, including one a later
+    # review superseded, so the verdict names the review it was computed from.
+    decided_by = f"review {at_head_submitted or 'with no submit time'}"
     if not labels:
         withheld = "no suppressed block"
     elif undeclared:
@@ -665,9 +668,9 @@ def main():
     # is no longer trustworthy in either direction.
     if inline or parsed or undeclared or overview_reasons or (labels and (count is None or count > 0)):
         overview_detail = f"; overview: {'; '.join(overview_reasons)}" if overview_reasons else ""
-        print(f"\nTRIAGE REQUIRED: {inline} inline, {withheld}{overview_detail}.")
+        print(f"\nTRIAGE REQUIRED ({decided_by}): {inline} inline, {withheld}{overview_detail}.")
         return TRIAGE_REQUIRED
-    print("\nCLEAN: a review at head posted nothing and withheld nothing.")
+    print(f"\nCLEAN ({decided_by}): the review at head posted nothing and withheld nothing.")
     return CLEAN
 
 
