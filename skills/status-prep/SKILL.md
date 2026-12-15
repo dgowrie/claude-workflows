@@ -59,7 +59,7 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
 
    With a focus, the focus supplies the asks and gets the first section after them; other sections shrink to one line each.
 
-6. **Publish.** Read the artifacts `pages` guide once per session. Write the page to a scratch file and republish over the profile's slug with `base_version` and a label such as "<date> status"; `new` or a missing slug creates the artifact, private. Done when the publish returns a new live version.
+6. **Publish.** Read the artifacts `pages` guide once per session. Write the page to a scratch file and republish over the profile's slug with `base_version` and a label such as `<date> status`; `new` or a missing slug creates the artifact, private. Done when the publish returns a new live version.
 
 7. **Record and report.** Update the profile: slug, live version, refresh date, and any source that moved. Save durable new facts (a freeze window, an absence) to project memory, leaving connector content out. Reply with the link, one line on what changed, the top findings with clock times, and everything still Inferred or unverified.
 
@@ -69,7 +69,7 @@ When the user supplies a fact after publishing (an absence, a date, a decision):
 
 1. Search the live page for the person, date or item, and list every section it touches: headline, chips, callout, asks, meeting cards, copy lines, goals and team.
 2. Recheck what hangs on it. For an absence: the calendar's out-of-office blocks, who carries each goal, who reviews while they're out, and work that has to be pushed or handed off first.
-3. Apply it with `edit_version` against a fresh read's version, and add "<fact> added <time>" to the meta line. A local copy of the page is now stale: re-read before any full republish.
+3. Apply it with `edit_version` against a fresh read's version, and add `<fact> added <time>` to the meta line. A local copy of the page is now stale: re-read before any full republish.
 4. Save the fact to project memory when it outlives the week.
 
 Done when a search of the page finds no line that contradicts the new fact.
