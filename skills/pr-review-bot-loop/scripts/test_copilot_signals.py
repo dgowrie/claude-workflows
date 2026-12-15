@@ -814,6 +814,28 @@ class ReportTests(unittest.TestCase):
         self.assertSaysWait(last)
         self.assertIn("may be stale", last)
 
+    def test_pending_request_in_the_same_second_as_the_review_says_it_may_be_stale(self):
+        """A tie cannot be ordered, so "answers an earlier one" is unproven.
+
+        No request event is strictly newer than the review, which is the claim
+        the may-be-stale message makes.
+        """
+        last = self.pending_last_line(requested=["2026-01-01T00:00:00Z"])
+        self.assertSaysWait(last)
+        self.assertIn("may be stale", last)
+        self.assertNotIn("answers an earlier one", last)
+
+    def test_every_may_be_stale_message_says_to_report_a_stuck_request(self):
+        """At max_rounds the report is the only place a stuck flag surfaces."""
+        for timeline in ({}, {"requested": [BEFORE_REVIEW]},
+                         {"requested": [(AFTER_REVIEW, "some-human", "User")],
+                          "requested_count": 51}):
+            with self.subTest(timeline=timeline):
+                last = self.pending_last_line(**timeline)
+                self.assertIn("may be stale", last)
+                self.assertIn("if it is still pending at max_rounds, report the stuck request",
+                              last)
+
     def test_reports_head_and_each_review(self):
         out = self.report([review(OLD), review(HEAD, inline=2)])
         self.assertIn(f"head {HEAD}", out)
@@ -849,6 +871,29 @@ class ReportTests(unittest.TestCase):
         out = self.report([review(HEAD, body=OVERVIEW_HEADLINE_CONCERN)])
         self.assertIn("TRIAGE REQUIRED", out)
         self.assertIn("Needs a closer look", out.splitlines()[-1])
+
+    # A re-request with no push puts a second review on the head commit, and both
+    # print as AT HEAD. Only the newest decides, so the verdict line names it;
+    # otherwise the superseded review's findings read as current.
+
+    def test_triage_line_names_the_review_that_decided(self):
+        last = self.report([review(HEAD, body=SUPPRESSED_TWO, when=BEFORE_REVIEW),
+                            review(HEAD, inline=1, when=AFTER_REVIEW)]).splitlines()[-1]
+        self.assertIn("TRIAGE REQUIRED", last)
+        self.assertIn(AFTER_REVIEW, last)
+        self.assertNotIn(BEFORE_REVIEW, last)
+
+    def test_clean_line_names_the_review_that_decided(self):
+        last = self.report([review(HEAD, body=SUPPRESSED_TWO, when=BEFORE_REVIEW),
+                            review(HEAD, when=AFTER_REVIEW)]).splitlines()[-1]
+        self.assertIn("CLEAN", last)
+        self.assertIn(AFTER_REVIEW, last)
+        self.assertNotIn(BEFORE_REVIEW, last)
+
+    def test_verdict_line_says_when_the_deciding_review_has_no_submit_time(self):
+        """submittedAt is nullable; an empty slot would read as a formatting slip."""
+        last = self.report([review(HEAD, when=None)]).splitlines()[-1]
+        self.assertIn("CLEAN (review with no submit time)", last)
 
 
 class ErrorPathTests(unittest.TestCase):
