@@ -213,13 +213,15 @@ def review(oid, inline=0, body="", when="2026-01-01T00:00:00Z",
             "comments": {"totalCount": inline}, "body": body}
 
 
-def payload(reviews, head=HEAD, pending=(), requested=(), requested_count=None):
+def payload(reviews, head=HEAD, pending=(), requested=(), requested_count=None,
+            edited=None, renamed=()):
     """`pending` takes logins, or (login, __typename) pairs to vary the type.
 
     `requested` takes request-event times, or (time, login, __typename) triples;
     a bare time is a request for Copilot, and a None login a null reviewer.
     `requested_count` overrides the connection's filteredCount, to simulate
-    events outside the fetched window.
+    events outside the fetched window. `edited` is the description's
+    lastEditedAt, and `renamed` takes title-rename event times.
     """
     nodes = []
     for entry in pending:
@@ -239,6 +241,8 @@ def payload(reviews, head=HEAD, pending=(), requested=(), requested_count=None):
             "filteredCount": len(events) if requested_count is None else requested_count,
             "nodes": events,
         },
+        "lastEditedAt": edited,
+        "titleRenames": {"nodes": [{"createdAt": when} for when in renamed]},
     }
 
 
@@ -443,6 +447,57 @@ class ClassificationTests(unittest.TestCase):
     def test_truncated_window_with_a_copilot_request_still_decides(self):
         self.assertVerdict([review(HEAD)], signals.CLEAN,
                            requested=[BEFORE_REVIEW], requested_count=51)
+
+    def test_review_with_no_submit_time_does_not_answer_a_request(self):
+        """submittedAt is nullable; with no time the review cannot be ordered."""
+        self.assertVerdict([review(HEAD, when=None)], signals.NOT_APPLICABLE,
+                           requested=[BEFORE_REVIEW])
+
+    # Copilot reviews the description and title as well as the code. An edit made
+    # at or after the latest request may not be in the review at head, and a
+    # description fix changes no commit, so head-scoping cannot see it.
+
+    def test_description_edit_after_the_latest_request_is_not_applicable(self):
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE,
+                           requested=[BEFORE_REVIEW], edited=AFTER_REVIEW)
+
+    def test_description_edit_while_the_review_runs_is_not_applicable(self):
+        """Between request and review, the review may have read either version."""
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE,
+                           requested=[BEFORE_REVIEW], edited="2025-12-31T23:30:00Z")
+
+    def test_description_edit_in_the_same_second_as_the_request_is_not_applicable(self):
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE,
+                           requested=[BEFORE_REVIEW], edited=BEFORE_REVIEW)
+
+    def test_description_edit_before_the_latest_request_keeps_the_verdict(self):
+        self.assertVerdict([review(HEAD)], signals.CLEAN,
+                           requested=[BEFORE_REVIEW], edited="2025-12-31T22:00:00Z")
+
+    def test_title_rename_after_the_latest_request_is_not_applicable(self):
+        """A rename does not move lastEditedAt, so it needs its own event."""
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE,
+                           requested=[BEFORE_REVIEW], renamed=[AFTER_REVIEW])
+
+    def test_title_rename_before_the_latest_request_keeps_the_verdict(self):
+        self.assertVerdict([review(HEAD)], signals.CLEAN,
+                           requested=[BEFORE_REVIEW], renamed=["2025-12-31T22:00:00Z"])
+
+    def test_the_later_of_edit_and_rename_decides(self):
+        early = "2025-12-31T22:00:00Z"
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE, requested=[BEFORE_REVIEW],
+                           edited=early, renamed=[AFTER_REVIEW])
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE, requested=[BEFORE_REVIEW],
+                           edited=AFTER_REVIEW, renamed=[early])
+
+    def test_with_no_request_event_an_edit_is_compared_against_the_review(self):
+        """With no request on record, only the review's own time shows what it read."""
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE, edited=AFTER_REVIEW)
+        self.assertVerdict([review(HEAD)], signals.CLEAN, edited=BEFORE_REVIEW)
+
+    def test_an_edit_never_clears_a_triage_verdict_it_predates(self):
+        self.assertVerdict([review(HEAD, body=SUPPRESSED_TWO)], signals.TRIAGE_REQUIRED,
+                           requested=[BEFORE_REVIEW], edited="2025-12-31T22:00:00Z")
 
     def test_stale_clean_review_does_not_override_newer_dirty_one(self):
         self.assertVerdict(
@@ -766,6 +821,30 @@ class ReportTests(unittest.TestCase):
         last = self.report([review(HEAD)], requested=[AFTER_REVIEW]).splitlines()[-1]
         self.assertIn("NOT APPLICABLE", last)
         self.assertIn("is not newer than the latest Copilot request", last)
+        self.assertIn("Nothing is pending: re-request", last)
+
+    def test_truncated_window_with_nothing_pending_says_re_request(self):
+        last = self.report([review(HEAD)], requested=[(AFTER_REVIEW, "some-human", "User")],
+                           requested_count=51).splitlines()[-1]
+        self.assertIn("truncated", last)
+        self.assertIn("Nothing is pending: re-request", last)
+
+    def test_no_review_at_head_with_nothing_pending_says_re_request(self):
+        last = self.report([review(OLD)]).splitlines()[-1]
+        self.assertIn("silent abandonment", last)
+        self.assertIn("Nothing is pending: re-request", last)
+
+    def test_reports_the_latest_description_or_title_edit(self):
+        self.assertIn("edited none", self.report([review(HEAD)]).splitlines()[3])
+        out = self.report([review(HEAD)], edited=BEFORE_REVIEW, renamed=[AFTER_REVIEW])
+        self.assertIn(f"edited {AFTER_REVIEW}", out.splitlines()[3])
+
+    def test_edit_after_the_request_says_why_and_re_request(self):
+        last = self.report([review(HEAD)], requested=[BEFORE_REVIEW],
+                           edited=AFTER_REVIEW).splitlines()[-1]
+        self.assertIn("NOT APPLICABLE", last)
+        self.assertIn("description or title", last)
+        self.assertIn("Nothing is pending: re-request", last)
 
     def pending_last_line(self, **timeline):
         return self.report([review(HEAD)], pending=["copilot-pull-request-reviewer"],
@@ -781,6 +860,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn("NOT APPLICABLE", last)
         self.assertIn("request is pending", last)
         self.assertNotIn("re-request", last.lower())
+
+    def test_no_review_at_head_with_a_pending_request_says_wait(self):
+        """The usual state right after a push and its re-request."""
+        last = self.report([review(OLD)],
+                           pending=["copilot-pull-request-reviewer"]).splitlines()[-1]
+        self.assertSaysWait(last)
+        self.assertNotIn("silent abandonment", last)
+
+    def test_pending_request_with_an_edit_after_the_request_says_wait(self):
+        self.assertSaysWait(self.pending_last_line(requested=[BEFORE_REVIEW],
+                                                   edited=AFTER_REVIEW))
 
     def test_pending_request_with_a_newer_request_event_says_wait(self):
         last = self.pending_last_line(requested=[AFTER_REVIEW])
@@ -894,6 +984,11 @@ class ReportTests(unittest.TestCase):
         """submittedAt is nullable; an empty slot would read as a formatting slip."""
         last = self.report([review(HEAD, when=None)]).splitlines()[-1]
         self.assertIn("CLEAN (review with no submit time)", last)
+
+    def test_review_header_and_verdict_line_label_a_missing_submit_time_alike(self):
+        out = self.report([review(HEAD, when=None)])
+        self.assertIn("=== review with no submit time AT HEAD", out)
+        self.assertIn("(review with no submit time)", out.splitlines()[-1])
 
 
 class ErrorPathTests(unittest.TestCase):
