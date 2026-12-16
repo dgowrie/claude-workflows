@@ -82,10 +82,10 @@ sequentially:
 All four are parameters. Reading them from the invocation is the point; a hardcoded poll interval
 is what makes a loop expensive on a fast bot and blind on a slow one.
 
-The `max_rounds` default is about five reviews, the size of the two PRs measured in When to run
-it, at roughly three rounds each at the default `poll`: the round that re-requests, a wait, and the
-round that reads the verdict. The measured counts elsewhere in this skill ("five rounds", "a
-5-round PR") count reviews, not polls.
+The `max_rounds` default is about four to five reviews, near the five-review PR measured in When
+to run it, at three to four rounds each at the default `poll`: the round that re-requests, one or
+two waits, and the round that reads the verdict. The measured counts elsewhere in this skill ("five
+rounds", "a 5-round PR") count reviews, not polls.
 
 Confirm authorship before the first round: compare `author.login` from `gh pr view` against
 `gh api user --jq .login`. Use `dangerouslyDisableSandbox: true` for `gh` (corporate proxy TLS).
@@ -101,7 +101,7 @@ version terminates early and ships defects (see The suppressed signal).
 | --- | --- |
 | `re-request` | Ask the bot to review the current head |
 | `pending?` | Is a request outstanding right now |
-| `landed?` | Does a current review exist: its commit is the head, no request is pending, and it postdates the latest request (a request history that cannot show one counts as no) |
+| `landed?` | Does a current review exist: its commit is the head, no request is pending, it postdates the latest request (a request history that cannot show one counts as no), and the PR description and title last changed before that request |
 | `clean?` | Did that review post actionable comments |
 | `suppressed?` | Did that review withhold findings it judged low-confidence |
 
@@ -125,11 +125,11 @@ working directory, which is usually not this repo. The repo-relative paths furth
 deliberate, and they apply only when you are editing the detector itself.
 
 Exit `0` clean, `1` triage-required, `2` not-applicable, `3` error. It prints the pending request,
-the latest Copilot request time, and every Copilot review with its commit, inline count, and
-suppressed findings, then a verdict line; on exit `0` or `1` that line names the review it decided
-on by submit time, since every review on the head commit prints as `AT HEAD`. Exit `3` is a signal
-that the query failed, so it carries **no verdict**; fix it and re-run rather than reading it as
-any of the other three.
+the latest Copilot request time, the latest description or title edit, and every Copilot review
+with its commit, inline count, and suppressed findings, then a verdict line; on exit `0` or `1`
+that line names the review it decided on by submit time, since every review on the head commit
+prints as `AT HEAD`. Exit `3` is a signal that the query failed, so it carries **no verdict**; fix
+it and re-run rather than reading it as any of the other three.
 
 The remaining signals are single commands:
 
@@ -163,7 +163,11 @@ Five traps, each measured, each of which silently breaks a loop built without it
   when nothing is pending and it was submitted after the latest Copilot `ReviewRequestedEvent` in
   the PR timeline. With none in a complete request window, the pending check alone decides; a
   truncated window with none reads not-applicable. Either surface alone can be wrong, so both must
-  agree.
+  agree. An edit sets the same trap with no re-request at all: a description fixed after the
+  request, or while the review runs, leaves a review that may never have read the fix. So the
+  script also requires the description and title to have last changed before the latest Copilot
+  request (before the review itself when there is no request event). A title rename does not move
+  `lastEditedAt`, so renames are read from their own timeline events.
 
 Review latency was roughly 90 seconds to 2 minutes across the measured reviews, which is why `poll`
 defaults to 90 rather than the 3-to-7-minute figure in older notes. Later reviews took longer:
@@ -189,7 +193,7 @@ It is three-state. Collapsing it to a boolean is a bug in opposite directions.
 | --- | --- | --- |
 | clean | current review at head, nothing posted and nothing suppressed | terminate |
 | triage-required | current review at head, and any of: inline comments non-zero, suppressed count non-zero or unparsable, or an overview body that is not a known-clean verdict and known-clean sentence with nothing else in it | triage whatever it reported, posted or withheld, then fix, push, re-request |
-| not-applicable | no current review at head: none at head, a Copilot request pending, the one there not newer than the latest Copilot request, or a truncated request window holding no Copilot request | re-request, or wait if one is pending |
+| not-applicable | no current review at head: none at head, a Copilot request pending, the one there not newer than the latest Copilot request, a truncated request window holding no Copilot request, or a description or title edit at or after the latest Copilot request | re-request, or wait if one is pending |
 
 - **Scope the check to the review at `headRefOid`.** A detector that scans every review on the PR
   stays dirty forever, because an already-fixed round's suppressed block remains in the history
@@ -263,10 +267,11 @@ A headline finding has no thread to reply on, and a description that honestly li
 trade-offs can hold the headline at "Needs a closer look" indefinitely. Disposition it the way a
 suppressed finding is dispositioned, which is the same split the loop uses for any threadless
 finding: the commit message that fixes it, or a PR comment when you decline it. Either records it
-where the detector's inputs live, so exit `1` on that headline alone can end the loop under step 1.
-When a headline concern has no counterpart in the code, check the PR description first; a stale
+where the detector's inputs live, so exit `1` on that headline alone can end the loop under step 1;
+only the decline carries over to a later review that raises the same headline (step 1). When a
+headline concern has no counterpart in the code, check the PR description first; a stale
 description produces headline findings by itself. Fixing one there changes no commit, so step 5
-re-requests right after the edit.
+re-requests right after the edit, and until it does the detector reads the edit as unreviewed.
 
 **Validate a detector against a known-positive PR, and across a state transition.** Both parser
 traps and both scoping traps were found by running the thing against PRs whose answers were already
@@ -301,9 +306,12 @@ Each round:
 
    On `1`, triage the findings of the review the verdict line names, and only those **not already
    dispositioned**; another review on the same commit is superseded. If every one of them is
-   dispositioned, go to Termination. Exit `1` is computed from what the review says, not from what
-   you did about it, so declining a finding leaves it at `1` forever; without this clause the loop
-   re-triages the same findings until `max_rounds`.
+   dispositioned, go to Termination. A fix record (a commit message, or the edit and re-request of
+   a commit-free fix) disposes of a finding only for reviews submitted before it: when a later
+   review raises the finding again, triage it as new. Only a decline carries over. Exit `1` is
+   computed from what the review says, not from what you did about it, so declining a finding
+   leaves it at `1` forever; without this clause the loop re-triages the same findings until
+   `max_rounds`.
 2. **On exit `2`, re-request unless the `pending` line shows a request** (anything but `pending
    none`). A request already in flight means wait, not re-request; that gate is what keeps you off
    the double-request trap. Exit `2` already encodes "no current review at head", so there is no
@@ -317,17 +325,18 @@ Each round:
    `/pr-review-adversarial` Phase 2 rather than acting on them directly. Low-confidence items are
    exactly where a refuter earns its cost: of 7 suppressed issues on the measured PR, 2 rested on
    factually wrong premises and would have caused pointless churn.
-5. **Fix what survives**, regression test first, per the global TDD convention. When a fix changes
-   no commit (a PR description edit, for example) and the round will push nothing, re-request as
-   soon as those edits are in, before validating anything else. Without a push the old review stays
-   current, so exit `1` would persist; the request is also what records the fix (see below). The
-   next poll normally reads exit `2` with the request pending, which step 2 treats as wait.
+5. **Fix what survives**, regression test first, per the global TDD convention. After a fix that
+   changes no commit (a PR description or title edit, for example), re-request as soon as those
+   edits are in, before validating anything else, even if the round will also push. Until a request
+   follows the edit, the detector reads exit `2` with nothing pending, so an interrupted round still
+   ends in a re-request. A push after the request costs at most one extra review: a review that
+   lands on the old commit reads exit `2`, and step 2 re-requests.
 6. **Validate, then push.** If the package manager launcher fails on an engine mismatch, run the
    underlying tools directly (`npx tsc --build`, `npx vitest run`, `npx eslint . --max-warnings=0`);
    a launcher that will not start is a reason to reach past it, never a reason to skip validation.
 7. **Reply to the threads** you acted on, then loop.
 
-A push, or a re-request after a commit-free fix, makes the next signal read `not-applicable` and
+A push, or an edit to the description or title, makes the next signal read `not-applicable` and
 sends you to step 2. The detector drives the loop; you do not track round state separately. The one
 thing it cannot tell you is whether you already dispositioned a finding, so record that where the
 detector's own inputs live: a published `:zap:` or `:thought_balloon:` reply on the thread, and for
@@ -335,11 +344,11 @@ a suppressed finding, which has no thread, the commit message that fixed it or a
 declining it. Disposition then lives on the PR rather than in session memory, and a fresh session
 picks the loop up mid-flight.
 
-A fix that changes no commit needs no record of its own: the re-request is the record. A Copilot
-request newer than the review makes the script read exit `2`, so the old review's findings never
-come up again. A PR comment about the fix, if you want one, goes after the re-request and is for
-human readers only. If the comment goes first, an interruption between the two leaves a finding
-marked handled that the bot never reviewed, and a fresh session terminates on it.
+A fix to the description or title needs no record of its own: the edit is the record. The
+detector reads any edit at or after the latest Copilot request as exit `2`, so a fresh session
+re-requests instead of re-triaging the old review, even if the run stopped between the edit and the
+request. A PR comment about the fix, if you want one, is for human readers only, and like any fix
+record it covers only the reviews before it (step 1).
 
 ### Thread hygiene
 
@@ -360,8 +369,8 @@ Thread replies publish the moment you post them and cannot be staged as drafts
 (`/pr-review-batching` Operation 3). Nothing in this loop is a draft.
 
 A suppressed finding has no thread at all, so there is nothing to reply to. Record its disposition in
-the commit message that fixes it, or in a PR comment when you decline it. A fix that changes no
-commit is recorded by its re-request (step 5).
+the commit message that fixes it, or in a PR comment when you decline it. A fix to the description
+or title is recorded by the edit itself (see above).
 
 ---
 
@@ -378,8 +387,9 @@ makes it terminate regardless.
 When `nit_rounds` consecutive current reviews produce only trivial findings, surface that to the
 user and keep going; rounds that only wait or re-request neither extend nor reset the streak.
 Hitting `max_rounds` stops the loop and is a result to report, not a failure to retry. If it stops
-with a Copilot request still pending (any `pending` line but `pending none`), report the stuck
-request, and say whether the script called the flag possibly stale; do not re-request over it.
+with a Copilot request still pending (any `pending` line but `pending none`), report that request
+and whether the script called the flag possibly stale; at the cap it may simply still be in flight.
+Do not re-request over it.
 
 Report the outcome as a readiness statement: rounds run, reviews received, findings accepted and
 declined per review, and the terminating state.
