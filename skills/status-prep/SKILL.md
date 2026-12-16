@@ -51,7 +51,7 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
    - **Chips:** the version per environment; key dates (meetings, freezes, absences).
    - **Callout:** only for a constraint that shapes the whole week.
    - **Bring to the table:** the numbered asks. Each has a title, a state pill, what's true (labeled) and the recommendation or decision needed.
-   - **Meeting cards:** one per meeting with Say and Ask lists, then copy blocks: team-sync lines, and 1:1 doc lines with the profile's prefix. Each line reads on its own when pasted.
+   - **Meeting cards:** one per meeting with Say and Ask lists, then copy blocks: team-sync lines, and 1:1 doc lines with the profile's prefix. Each line reads on its own when pasted. A 1:1 card follows [1:1 prep](#11-prep).
    - **Goals table:** every goal, the owner's rows shaded, with a "what's true" column.
    - **Shipped, In flight, Review queue, Team and capacity.**
    - **Prior session:** last page's asks and where each landed.
@@ -62,6 +62,17 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
 6. **Publish.** Read the artifacts `pages` guide once per session. Write the page to a scratch file and republish over the profile's slug with `base_version` and a label such as `<date> status`; `new` or a missing slug creates the artifact, private. Done when the publish returns a new live version.
 
 7. **Record and report.** Update the profile: slug, live version, refresh date, and any source that moved. With no profile (a repo-only scope), offer to save one from the template with the named repos and this page's slug, pointed to from project memory, so the next run refreshes this page instead of creating another. Save durable new facts (a freeze window, an absence) to project memory, leaving connector content out. Reply with the link, one line on what changed, the top findings with clock times, and everything still Inferred or unverified.
+
+## 1:1 prep
+
+For each 1:1, read the owner's recent conversations with that person, from sources checked this run only: the shared notes docs (manual notes and automated Gemini notes) and Slack (team and project channels, the DM, threads included). Pull out decisions, key takeaways and action items, above all the follow-ups both agreed to, each with its owner and current status, so the owner can check them off in the meeting.
+
+The card is read during the meeting, so keep it scannable, in this order:
+
+1. **Most important to `<person>`:** their top topics and updates. One headline per topic and at most three points: what it is, its status, why it matters.
+2. **What I need:** decisions, input or help the owner wants from them in this meeting.
+3. **Follow-ups:** each agreed action item, its owner, and its status now, with a link.
+4. **More:** other topics and detail.
 
 ## Corrections
 

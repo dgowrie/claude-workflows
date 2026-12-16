@@ -55,6 +55,8 @@ Local checkout: <path>
 | --- | --- | --- |
 | <name, day and time> | team sync, 1:1 or design review | <where the notes go> |
 
+For each 1:1: <person>: notes doc <url> (manual and Gemini notes); DM <id>; shared channels <#channel>
+
 ## Team
 - <name>: <role, if known>
 
