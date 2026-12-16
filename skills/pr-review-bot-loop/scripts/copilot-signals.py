@@ -25,6 +25,13 @@ Copilot request event. With no Copilot request event in a complete timeline, the
 pending check alone decides; a truncated window holding none decides nothing and
 reads not-applicable.
 
+Copilot's review reads the PR description, and a stale one produces findings on
+its own. Fixing one there changes no commit, so head-scoping cannot see it. A
+review also does not count when the description changed at or after the latest
+Copilot request (after the review itself when there is no request event). A
+title rename counts the same way, to be safe; it does not move `lastEditedAt`,
+so renames are read from their own timeline events.
+
 Inline comments fold into exit 1 alongside suppressed ones so that exit 0 is safe
 to read as "terminate". Both need the same loop action; the printout separates
 them.
@@ -47,6 +54,10 @@ It also reads the newest 50 review-request events, for any reviewer. A PR whose
 newest 50 hold none of Copilot's reports the request time as unknown and reads
 not-applicable. That clears itself: the re-request it prescribes puts a Copilot
 event back into the window.
+
+Anyone's edit counts, a bot's included. A bot that rewrites the description after
+every review keeps the review at head stale, so the loop re-requests until its
+round cap and reports there; it never reads that state as clean.
 """
 import json
 import re
@@ -60,6 +71,7 @@ query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner, name:$repo) {
     pullRequest(number:$number) {
       headRefOid
+      lastEditedAt
       reviewRequests(first:20) {
         nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } } }
       }
@@ -80,6 +92,9 @@ query($owner:String!, $repo:String!, $number:Int!) {
             requestedReviewer { __typename ... on Bot { login } ... on User { login } }
           }
         }
+      }
+      titleRenames: timelineItems(itemTypes:[RENAMED_TITLE_EVENT], last:1) {
+        nodes { ... on RenamedTitleEvent { createdAt } }
       }
     }
   }
@@ -519,6 +534,17 @@ def latest_copilot_request(timeline):
     return None
 
 
+def latest_description_edit(pr):
+    """Return the newest description edit or title rename time, or None if neither."""
+    times = [node["createdAt"] for node in pr["titleRenames"]["nodes"]]
+    if pr["lastEditedAt"]:
+        times.append(pr["lastEditedAt"])
+    return max(times) if times else None
+
+
+NO_SUBMIT_TIME = "with no submit time"
+
+
 def main():
     if len(sys.argv) != 4:
         print(__doc__.strip(), file=sys.stderr)
@@ -557,6 +583,8 @@ def main():
               f"{len(timeline['nodes'])} of {timeline['filteredCount']})")
     else:
         print(f"requested {latest_request or 'none'}")
+    latest_edit = latest_description_edit(pr)
+    print(f"edited {latest_edit or 'none'}")
 
     at_head = None
     at_head_submitted = ""
@@ -579,7 +607,7 @@ def main():
         else:
             shown = f"{count} via {labels}"
         body_only = "n/a" if overview is None else overview.body_only
-        print(f"\n=== review {review['submittedAt']} {where} "
+        print(f"\n=== review {review['submittedAt'] or NO_SUBMIT_TIME} {where} "
               f"inline={inline} suppressed={shown} body_only={body_only}")
         if overview is not None:
             # A headline-only concern has no thread and no suppressed block, so an
@@ -611,9 +639,13 @@ def main():
     # detector scanning every review never reaches clean. That failure presents
     # as progress, which makes it worse than terminating early.
     if at_head is None:
-        print("\nNOT APPLICABLE: no Copilot review at head. Copilot does not "
-              "re-review on push, so this is silent abandonment, not clean. "
-              "Re-request, or wait if one is already pending.")
+        if pending:
+            print("\nNOT APPLICABLE: no Copilot review at head, and a Copilot request is "
+                  "pending. Wait for the review.")
+        else:
+            print("\nNOT APPLICABLE: no Copilot review at head. Copilot does not "
+                  "re-review on push, so this is silent abandonment, not clean. "
+                  "Nothing is pending: re-request.")
         return NOT_APPLICABLE
     # A re-request with no push leaves the previous review at head. It answers an
     # earlier request, so its verdict is not the one being waited for. The pending
@@ -649,10 +681,22 @@ def main():
         print("\nNOT APPLICABLE: the review at head is not newer than the latest Copilot "
               "request, so it answers an earlier one. Nothing is pending: re-request.")
         return NOT_APPLICABLE
+    # Copilot may read the description at any point between the request and its
+    # review, so an edit in that span counts as unreviewed too. With no request
+    # event, the review's own time is the only bound. Ties are stale, as above.
+    if latest_request is not None:
+        reviewed_before, bound = latest_request, "the latest Copilot request"
+    else:
+        reviewed_before, bound = at_head_submitted, "the review at head"
+    if latest_edit is not None and latest_edit >= reviewed_before:
+        print(f"\nNOT APPLICABLE: the PR description or title changed at {latest_edit}, "
+              f"not before {bound}, so the review at head may not have read that change. "
+              "Nothing is pending: re-request.")
+        return NOT_APPLICABLE
     inline, count, labels, parsed, undeclared, overview_reasons = at_head
     # Every review on the head commit prints as AT HEAD, including one a later
     # review superseded, so the verdict names the review it was computed from.
-    decided_by = f"review {at_head_submitted or 'with no submit time'}"
+    decided_by = f"review {at_head_submitted or NO_SUBMIT_TIME}"
     if not labels:
         withheld = "no suppressed block"
     elif undeclared:
