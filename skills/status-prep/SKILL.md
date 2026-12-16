@@ -51,7 +51,7 @@ Plain requests map onto the same options: "prep my manager 1:1, focus on onboard
    - **Chips:** the version per environment; key dates (meetings, freezes, absences).
    - **Callout:** only for a constraint that shapes the whole week.
    - **Bring to the table:** the numbered asks. Each has a title, a state pill, what's true (labeled) and the recommendation or decision needed.
-   - **Meeting cards:** one per meeting with Say and Ask lists, then copy blocks: team-sync lines, and 1:1 doc lines with the profile's prefix. Each line reads on its own when pasted. A 1:1 card follows [1:1 prep](#11-prep).
+   - **Meeting cards:** one per meeting with Say and Ask lists, then copy blocks: team-sync lines, and 1:1 doc lines with the profile's prefix. Each line reads on its own when pasted. Every card ends with **Sources:** one plain sentence per source the card drew on (doc, thread, PR, run, tracker), each linked where it has a URL. A 1:1 card follows [1:1 prep](#11-prep).
    - **Goals table:** every goal, the owner's rows shaded, with a "what's true" column.
    - **Shipped, In flight, Review queue, Team and capacity.**
    - **Prior session:** last page's asks and where each landed.
@@ -73,6 +73,7 @@ The card is read during the meeting, so keep it scannable, in this order:
 2. **What I need:** decisions, input or help the owner wants from them in this meeting.
 3. **Follow-ups:** each agreed action item, its owner, and its status now, with a link.
 4. **More:** other topics and detail.
+5. **Sources:** as on every card, for example `Notes from our Dec 9 1:1 ([doc](<url>)) and the release thread in #team ([thread](<url>)).`
 
 ## Corrections
 
