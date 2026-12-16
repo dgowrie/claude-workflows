@@ -81,6 +81,7 @@ Changes to a skill file in the repo are immediately live — no copy or sync ste
 - [`/transitive-dep-cve-fixes`](skills/transitive-dep-cve-fixes/SKILL.md) - run the range test before pinning: a lockfile re-resolution beats a `resolutions`/`overrides` pin whenever the parent ranges already admit the fix
 - [`/session-wrapup`](skills/session-wrapup/SKILL.md) - at session end, audit memories for staleness and surface leftover worktrees, stale branches, background processes, and temp files with cleanup commands (no destructive action without confirmation)
 - [`/author-review-guidance`](skills/author-review-guidance/SKILL.md) - post review-guidance comments on your own PRs as a single review submission: walkthrough as review body, inline `:notebook:` comments threaded below for anything a reviewer would predictably ask "why this way?" about
+- [`/status-prep`](skills/status-prep/SKILL.md) - build or refresh a private status page for team syncs, 1:1s and planning: shipped, in flight, blocked, top priority, with copyable meeting lines and verification labels on every claim. Scoped by a per-area status profile (repos, deploy and flag sources, goals tracker, channels, meetings; [template](skills/status-prep/profile-template.md)) kept outside the repo, or by a repo or `focus` named at invocation; a corrections branch carries a late fact through every section
 
 ### Rules
 
