@@ -493,6 +493,8 @@ class ClassificationTests(unittest.TestCase):
     def test_with_no_request_event_an_edit_is_compared_against_the_review(self):
         """With no request on record, only the review's own time shows what it read."""
         self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE, edited=AFTER_REVIEW)
+        self.assertVerdict([review(HEAD)], signals.NOT_APPLICABLE,
+                           edited="2026-01-01T00:00:00Z")
         self.assertVerdict([review(HEAD)], signals.CLEAN, edited=BEFORE_REVIEW)
 
     def test_an_edit_never_clears_a_triage_verdict_it_predates(self):
@@ -846,8 +848,9 @@ class ReportTests(unittest.TestCase):
         self.assertIn("description or title", last)
         self.assertIn("Nothing is pending: re-request", last)
 
-    def pending_last_line(self, **timeline):
-        return self.report([review(HEAD)], pending=["copilot-pull-request-reviewer"],
+    def pending_last_line(self, reviews=None, **timeline):
+        return self.report(reviews or [review(HEAD)],
+                           pending=["copilot-pull-request-reviewer"],
                            **timeline).splitlines()[-1]
 
     def assertSaysWait(self, last):
@@ -915,16 +918,32 @@ class ReportTests(unittest.TestCase):
         self.assertIn("may be stale", last)
         self.assertNotIn("answers an earlier one", last)
 
-    def test_every_may_be_stale_message_says_to_report_a_stuck_request(self):
-        """At max_rounds the report is the only place a stuck flag surfaces."""
-        for timeline in ({}, {"requested": [BEFORE_REVIEW]},
-                         {"requested": [(AFTER_REVIEW, "some-human", "User")],
-                          "requested_count": 51}):
-            with self.subTest(timeline=timeline):
-                last = self.pending_last_line(**timeline)
+    def test_pending_request_with_a_review_with_no_submit_time_says_it_may_be_stale(self):
+        """With no submit time the review cannot be ordered against the request,
+        so neither "answers an earlier one" nor "no event is newer" is proven."""
+        last = self.pending_last_line(reviews=[review(HEAD, when=None)],
+                                      requested=[AFTER_REVIEW])
+        self.assertSaysWait(last)
+        self.assertIn("may be stale", last)
+        self.assertIn("no submit time", last)
+        self.assertNotIn("answers an earlier one", last)
+        self.assertNotIn("no Copilot request event is newer", last)
+
+    def test_every_may_be_stale_message_says_to_report_the_pending_request(self):
+        """At max_rounds the request may still be in flight, so the report says
+        it is pending rather than calling it stuck."""
+        for reviews, timeline in (
+                (None, {}),
+                (None, {"requested": [BEFORE_REVIEW]}),
+                (None, {"requested": [(AFTER_REVIEW, "some-human", "User")],
+                        "requested_count": 51}),
+                ([review(HEAD, when=None)], {"requested": [AFTER_REVIEW]})):
+            with self.subTest(reviews=reviews, timeline=timeline):
+                last = self.pending_last_line(reviews=reviews, **timeline)
                 self.assertIn("may be stale", last)
-                self.assertIn("if it is still pending at max_rounds, report the stuck request",
-                              last)
+                self.assertIn("if it is still pending at max_rounds, report the pending "
+                              "request", last)
+                self.assertNotIn("stuck", last)
 
     def test_reports_head_and_each_review(self):
         out = self.report([review(OLD), review(HEAD, inline=2)])
