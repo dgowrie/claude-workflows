@@ -28,8 +28,8 @@ reads not-applicable.
 Copilot's review reads the PR description, and a stale one produces findings on
 its own. Fixing one there changes no commit, so head-scoping cannot see it. A
 review also does not count when the description changed at or after the latest
-Copilot request (after the review itself when there is no request event). A
-title rename counts the same way, to be safe; it does not move `lastEditedAt`,
+Copilot request (at or after the review itself when there is no request event).
+A title rename counts the same way, to be safe; it does not move `lastEditedAt`,
 so renames are read from their own timeline events.
 
 Inline comments fold into exit 1 alongside suppressed ones so that exit 0 is safe
@@ -659,10 +659,14 @@ def main():
         # max_rounds: it is the only hint that the flag itself may be stuck. Never
         # "re-request" here: that is the double-request trap.
         stale_flag = ("the flag may be stale. Wait for the new review; if it is still "
-                      "pending at max_rounds, report the stuck request.")
+                      "pending at max_rounds, report the pending request: it may still "
+                      "be in flight.")
         if latest_request is UNKNOWN:
             reason = ("and the truncated request window cannot show which request the "
                       f"review at head answers; {stale_flag}")
+        elif latest_request is not None and not at_head_submitted:
+            reason = ("and the review at head has no submit time, so it cannot be "
+                      f"ordered against the latest request; {stale_flag}")
         # A tie counts as no newer event: one-second timestamps cannot order it.
         elif latest_request is None or at_head_submitted >= latest_request:
             reason = ("but no Copilot request event is newer than the review at head, so "
