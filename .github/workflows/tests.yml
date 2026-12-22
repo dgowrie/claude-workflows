@@ -28,13 +28,20 @@ permissions:
 
 jobs:
   unittest:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # Floor is the macOS system interpreter the scripts are developed
-        # against; ceiling guards against stdlib drift on newer runners.
-        python-version: ['3.9', '3.13']
+        include:
+          # Floor is the macOS system interpreter the scripts are developed
+          # against. setup-python ships no 3.9 build for Ubuntu 26.04, which
+          # ubuntu-latest now resolves to, so this job pins the newest image
+          # that has one.
+          - python-version: '3.9'
+            os: ubuntu-24.04
+          # Ceiling guards against stdlib drift on newer runners.
+          - python-version: '3.13'
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
