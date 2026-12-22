@@ -101,7 +101,7 @@ version terminates early and ships defects (see The suppressed signal).
 | --- | --- |
 | `re-request` | Ask the bot to review the current head |
 | `pending?` | Is a request outstanding right now |
-| `landed?` | Does a current review exist: its commit is the head, no request is pending, it postdates the latest request (a request history that cannot show one counts as no), and the PR description and title last changed before that request |
+| `landed?` | Does a current review exist: its commit is the head, no request is pending, it postdates the latest Copilot request (a truncated window holding none counts as no; with none in a complete window the pending check alone decides), and the PR description and title last changed before that request, or before the review itself when there is no request event |
 | `clean?` | Did that review post actionable comments |
 | `suppressed?` | Did that review withhold findings it judged low-confidence |
 
@@ -193,7 +193,7 @@ It is three-state. Collapsing it to a boolean is a bug in opposite directions.
 | --- | --- | --- |
 | clean | current review at head, nothing posted and nothing suppressed | terminate |
 | triage-required | current review at head, and any of: inline comments non-zero, suppressed count non-zero or unparsable, or an overview body that is not a known-clean verdict and known-clean sentence with nothing else in it | triage whatever it reported, posted or withheld, then fix, push, re-request |
-| not-applicable | no current review at head: none at head, a Copilot request pending, the one there not newer than the latest Copilot request, a truncated request window holding no Copilot request, or a description or title edit at or after the latest Copilot request | re-request, or wait if one is pending |
+| not-applicable | no current review at head: none at head, a Copilot request pending, the one there not newer than the latest Copilot request, a truncated request window holding no Copilot request, or a description or title edit at or after the latest Copilot request (or the review itself when there is no request event) | re-request, or wait if one is pending |
 
 - **Scope the check to the review at `headRefOid`.** A detector that scans every review on the PR
   stays dirty forever, because an already-fixed round's suppressed block remains in the history
@@ -270,8 +270,8 @@ finding: the commit message that fixes it, or a PR comment when you decline it. 
 where the detector's inputs live, so exit `1` on that headline alone can end the loop under step 1;
 only the decline carries over to a later review that raises the same headline (step 1). When a
 headline concern has no counterpart in the code, check the PR description first; a stale
-description produces headline findings by itself. Fixing one there changes no commit, so step 5
-re-requests right after the edit, and until it does the detector reads the edit as unreviewed.
+description produces headline findings by itself. Fixing one there changes no commit; the detector
+reads the edit as unreviewed, so the next round's step 2 re-requests.
 
 **Validate a detector against a known-positive PR, and across a state transition.** Both parser
 traps and both scoping traps were found by running the thing against PRs whose answers were already
@@ -294,8 +294,10 @@ SIGNALS_LIVE=1 python3 -m unittest discover -s skills/pr-review-bot-loop/scripts
 
 Each round:
 
-1. **Read the signals.** Run `copilot-signals.py` and branch on its exit status: `0` go to
-   Termination, `1` triage, `2` re-request or wait, `3` no verdict.
+1. **Read the signals.** First check the checkout for uncommitted changes or unpushed commits
+   (`git status -sb`). Either means an earlier round stopped before step 6, and the detector cannot
+   see local work: validate and push first. Then run `copilot-signals.py` and branch on its exit
+   status: `0` go to Termination, `1` triage, `2` re-request or wait, `3` no verdict.
 
    Exit `3` covers two different things and they need different responses. A transient failure (TLS
    handshake timeout, rate limit, a 5xx) is retried on the next poll and costs nothing; observed
@@ -306,9 +308,9 @@ Each round:
 
    On `1`, triage the findings of the review the verdict line names, and only those **not already
    dispositioned**; another review on the same commit is superseded. If every one of them is
-   dispositioned, go to Termination. A fix record (a commit message, or the edit and re-request of
-   a commit-free fix) disposes of a finding only for reviews submitted before it: when a later
-   review raises the finding again, triage it as new. Only a decline carries over. Exit `1` is
+   dispositioned, go to Termination. A fix record (a commit message, or the description or title
+   edit itself) disposes of a finding only for reviews submitted before it: when a later review
+   raises the finding again, triage it as new. Only a decline carries over. Exit `1` is
    computed from what the review says, not from what you did about it, so declining a finding
    leaves it at `1` forever; without this clause the loop re-triages the same findings until
    `max_rounds`.
@@ -325,12 +327,13 @@ Each round:
    `/pr-review-adversarial` Phase 2 rather than acting on them directly. Low-confidence items are
    exactly where a refuter earns its cost: of 7 suppressed issues on the measured PR, 2 rested on
    factually wrong premises and would have caused pointless churn.
-5. **Fix what survives**, regression test first, per the global TDD convention. After a fix that
-   changes no commit (a PR description or title edit, for example), re-request as soon as those
-   edits are in, before validating anything else, even if the round will also push. Until a request
-   follows the edit, the detector reads exit `2` with nothing pending, so an interrupted round still
-   ends in a re-request. A push after the request costs at most one extra review: a review that
-   lands on the old commit reads exit `2`, and step 2 re-requests.
+5. **Fix what survives**, regression test first, per the global TDD convention. Make the round's
+   PR description or title edits before the push, each as a `gh pr edit` without `--add-reviewer`,
+   and do not re-request for them: the detector reads an edit at or after the latest Copilot
+   request (or the review itself, with no request event) as exit `2`, so step 2 re-requests behind
+   its pending gate, after any push. Only a commit-free fix the detector cannot see, in a round that
+   will not push, needs a request here: once, after all of the round's edits, as its own command,
+   after a fresh detector run prints `pending none`.
 6. **Validate, then push.** If the package manager launcher fails on an engine mismatch, run the
    underlying tools directly (`npx tsc --build`, `npx vitest run`, `npx eslint . --max-warnings=0`);
    a launcher that will not start is a reason to reach past it, never a reason to skip validation.
@@ -344,11 +347,11 @@ a suppressed finding, which has no thread, the commit message that fixed it or a
 declining it. Disposition then lives on the PR rather than in session memory, and a fresh session
 picks the loop up mid-flight.
 
-A fix to the description or title needs no record of its own: the edit is the record. The
-detector reads any edit at or after the latest Copilot request as exit `2`, so a fresh session
-re-requests instead of re-triaging the old review, even if the run stopped between the edit and the
-request. A PR comment about the fix, if you want one, is for human readers only, and like any fix
-record it covers only the reviews before it (step 1).
+A fix to the description or title needs no record of its own: the edit is the record. The detector
+reads any edit at or after the latest Copilot request (or the review itself when there is no request
+event) as exit `2`, so a fresh session re-requests instead of re-triaging the old review, even if
+the run stopped between the edit and the request. A PR comment about the fix, if you want one, is
+for human readers only, and like any fix record it covers only the reviews before it (step 1).
 
 ### Thread hygiene
 
