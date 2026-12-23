@@ -6,7 +6,7 @@ Triage is the only gate protecting an unattended run. Everything downstream inhe
 
 ## Classifying an open question
 
-Classify the handoff's task itself first: a task that is a security fix or an irreversible change is a hard blocker whether or not any open question names it. Then each open question lands in exactly one class. Work down the list and stop at the first match.
+Classify the handoff's task itself first: a task that is a security fix, or an irreversible or outward-facing change, is a hard blocker whether or not any open question names it. Then each open question lands in exactly one class. Work down the list and stop at the first match.
 
 ### Hard blockers
 
@@ -23,7 +23,7 @@ Stop the run. These hold in every mode, and `--force` does not reach them.
 | Missing access | Credentials absent, a required service down, a repo unreachable. |
 | Dirty tree | Uncommitted or untracked changes of unknown origin. `preflight.py` reports this one. |
 
-`preflight.py` settles only part of this mechanically: the handoff document's own readability, `gh` access, and the tree state. The rest is yours to judge, including whether the issues, PRs, and files the handoff document references can be read (Phase 0 step 4) and whether a required service is reachable. That is the reason triage is a reading task rather than a script.
+`preflight.py` settles only part of this mechanically: the handoff document's own readability, `gh` access, the tree and branch state, whether the repository has a remote and `gh` targets it, and whether this run already has a pull request. Its blocker codes are listed in the script. The rest is yours to judge, including whether the issues, PRs, and files the handoff document references can be read (Phase 0 step 4) and whether a required service is reachable. That is the reason triage is a reading task rather than a script.
 
 ### Judgment calls
 
@@ -80,7 +80,7 @@ A criterion proven only by tier 3 stays unverified in the summary. Reporting it 
 
 ### Triage file
 
-Written beside the handoff document as `<handoff-basename>.triage.md` as soon as preflight returns, then updated in place as triage proceeds and once more at whatever point the run stops. When that directory is not writable, or the handoff document sits inside the repository (an untracked file there would dirty the tree and block a resume's preflight), it goes to the session scratchpad and the run prints the path.
+Written beside the handoff document as `<handoff-basename>.triage.md` as soon as preflight returns, then updated in place as triage proceeds and once more at whatever point the run stops. When that directory is not writable, or the handoff document sits inside the repository (an untracked file there would dirty the tree and block a resume's preflight), it goes to `$TMPDIR/pickup/<handoff-basename>.triage.md`, a path a later session can derive from the handoff's name, and the run prints it.
 
 Writing it first is the whole point: this is the one artifact whose value survives a run that never reaches a pull request, and the runs that never reach one are exactly the runs that stop early. A triage file written only at the end of a successful triage would be missing from every blocked run, which is when its `## Blockers` section is the only record of what happened.
 
@@ -133,3 +133,5 @@ An empty section reads `None.` rather than being dropped, so a reader can tell a
 ### Out-of-scope findings
 
 A review finding that is real but reaches past the handoff document's acceptance criteria goes in `Outstanding` and, when it warrants one, becomes a follow-up issue. Widening a pull request beyond its stated criteria is how an unattended run turns a reviewable change into one nobody can review.
+
+The exception is a security finding in code that predates the diff. Outstanding is part of the pull request description and a follow-up issue is public, so either one discloses it. Those findings are never written to GitHub: the run stops, notifies, and keeps the finding only in the local triage file.
