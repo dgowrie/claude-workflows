@@ -37,6 +37,7 @@ REAL_RUN = preflight.run
 # Captured before setUpModule replaces them with defaults for the other tests.
 REAL_GH_BRANCH_PRS = getattr(preflight, "gh_branch_prs", None)
 REAL_GH_BASE_REPO = getattr(preflight, "gh_base_repo", None)
+REAL_HAS_REMOTE = getattr(preflight, "has_remote", None)
 
 _isolated_environment = None
 _default_gh_lookups = []
@@ -73,6 +74,9 @@ def setUpModule():
                           create=True),
         mock.patch.object(preflight, "gh_base_repo", return_value=None,
                           create=True),
+        # Most fixtures are remote-less repos standing in for a working clone.
+        mock.patch.object(preflight, "has_remote", return_value=True,
+                          create=True),
     ]
     for patcher in _default_gh_lookups:
         patcher.start()
@@ -101,6 +105,13 @@ def git(repo, *args):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def head_sha(repo):
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
 
 
 def make_repo(default_branch="main"):
@@ -916,7 +927,13 @@ class BranchHistory(unittest.TestCase):
     def collect(self, history, **extra):
         repo = make_repo()
         git(repo, "checkout", "-q", "-b", "feat/thing")
+        head = head_sha(repo)
         prs = extra.pop("prs", [])
+        # Entries default to a PR whose head is this checkout, the case where
+        # the branch has nothing newer than what merged.
+        history = None if history is None else [
+            dict({"headRefOid": head}, **entry) for entry in history
+        ]
         with mock.patch.object(preflight, "gh_open_prs", return_value=prs), \
              mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
              mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
@@ -951,6 +968,60 @@ class BranchHistory(unittest.TestCase):
         result = self.collect([{"number": 6, "state": "MERGED",
                                 "isCrossRepository": True}])
         self.assertIsNone(result["branch_pr_merged"])
+        self.assertEqual(result["blockers"], [])
+
+    def test_commits_made_after_the_merge_block(self):
+        """The branch carries work the merged PR never saw, and Phase 1 would
+        branch fresh from the default branch and leave it behind."""
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        merged_head = head_sha(repo)
+        (repo / "later.txt").write_text("x\n")
+        git(repo, "add", "later.txt")
+        git(repo, "commit", "-q", "-m", "later")
+        history = [{"number": 6, "state": "MERGED", "isCrossRepository": False,
+                    "headRefOid": merged_head}]
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=history):
+            result = preflight.collect(repo, make_handoff_doc())
+        self.assertIn("branch-ahead-of-merged-pr", self.codes(result))
+        self.assertIsNone(result["branch_pr_merged"])
+
+    def test_a_checkout_behind_the_merged_head_counts_as_merged(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        (repo / "later.txt").write_text("x\n")
+        git(repo, "add", "later.txt")
+        git(repo, "commit", "-q", "-m", "pushed from the web")
+        merged_head = head_sha(repo)
+        git(repo, "reset", "-q", "--hard", "HEAD~1")
+        history = [{"number": 6, "state": "MERGED", "isCrossRepository": False,
+                    "headRefOid": merged_head}]
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=history):
+            result = preflight.collect(repo, make_handoff_doc())
+        self.assertEqual(result["branch_pr_merged"], 6)
+        self.assertEqual(result["blockers"], [])
+
+    def test_a_resume_from_an_unrelated_branch_ignores_its_history(self):
+        """Phase 1 checks the run's own branch out, so what the current branch
+        carried is not what the run builds on."""
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/unrelated")
+        doc = make_handoff_doc()
+        prs = [make_pr(7, citing(os.path.basename(doc)), head="feat/run"),
+               make_pr(8, "other work", head="feat/unrelated")]
+        history = [{"number": 6, "state": "CLOSED", "isCrossRepository": False}]
+        with mock.patch.object(preflight, "gh_open_prs", return_value=prs), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=history):
+            result = preflight.collect(repo, doc)
+        self.assertEqual(result["existing_pr"]["number"], 7)
         self.assertEqual(result["blockers"], [])
 
     def test_a_live_pr_on_the_branch_outranks_the_history(self):
@@ -1036,6 +1107,61 @@ class BaseRepo(unittest.TestCase):
             slug = REAL_GH_BASE_REPO(".")
         self.assertEqual(slug, "me/fork")
         self.assertEqual(captured["args"][:3], ["gh", "repo", "view"])
+
+
+class NoRemote(unittest.TestCase):
+    """With no remote the run cannot push or open a pull request, and `gh`
+    fails with a cause the generic lookup blocker would misreport."""
+
+    def test_a_repo_without_a_remote_blocks_regardless_of_gh(self):
+        repo = make_repo()
+        with mock.patch.object(preflight, "has_remote", REAL_HAS_REMOTE), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        self.assertIn("no-remote", [b["code"] for b in result["blockers"]])
+
+    def test_a_repo_with_a_remote_does_not_block(self):
+        upstream = make_repo()
+        repo = make_repo()
+        add_remote(repo, upstream, origin_head="main")
+        with mock.patch.object(preflight, "has_remote", REAL_HAS_REMOTE), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        self.assertNotIn("no-remote", [b["code"] for b in result["blockers"]])
+
+
+class AheadOfDefault(unittest.TestCase):
+    """Phase 1 keeps a feature branch, so it needs to know whether the branch
+    carries work of its own: an unrelated branch would take this run's commits
+    on top of someone's in-flight work."""
+
+    def facts(self, repo):
+        return preflight.git_facts(repo)
+
+    def test_branch_with_its_own_commits_is_counted(self):
+        upstream = make_repo()
+        repo = make_repo()
+        add_remote(repo, upstream, origin_head="main")
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        (repo / "mine.txt").write_text("x\n")
+        git(repo, "add", "mine.txt")
+        git(repo, "commit", "-q", "-m", "mine")
+        self.assertEqual(self.facts(repo)["commits_ahead_of_default"], 1)
+
+    def test_fresh_branch_is_zero_ahead(self):
+        upstream = make_repo()
+        repo = make_repo()
+        add_remote(repo, upstream, origin_head="main")
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        self.assertEqual(self.facts(repo)["commits_ahead_of_default"], 0)
+
+    def test_unknown_when_the_default_ref_is_absent(self):
+        repo = make_repo()
+        self.assertIsNone(self.facts(repo)["commits_ahead_of_default"])
 
 
 class IndependentBlockers(unittest.TestCase):
@@ -1247,6 +1373,12 @@ class Blockers(unittest.TestCase):
         yield "branch-has-other-pr", repo_with(on_feature), doc, {
             "prs": [make_pr(4, head="feat/thing")]
         }
+        yield "no-remote", repo_with(), doc, {"has_remote": False}
+        yield "branch-ahead-of-merged-pr", repo_with(on_feature), doc, {
+            "branch_prs": [{"number": 6, "state": "MERGED",
+                            "isCrossRepository": False,
+                            "headRefOid": "0" * 40}]
+        }
         yield "branch-pr-closed", repo_with(on_feature), doc, {
             "branch_prs": [{"number": 6, "state": "CLOSED",
                             "isCrossRepository": False}]
@@ -1274,7 +1406,9 @@ class Blockers(unittest.TestCase):
                  mock.patch.object(preflight, "gh_branch_prs",
                                    return_value=options.get("branch_prs", [])), \
                  mock.patch.object(preflight, "gh_base_repo",
-                                   return_value=options.get("base_repo")):
+                                   return_value=options.get("base_repo")), \
+                 mock.patch.object(preflight, "has_remote",
+                                   return_value=options.get("has_remote", True)):
                 result = preflight.collect(cwd, doc)
                 blockers = {b["code"]: b for b in result["blockers"]}
                 self.assertIn(code, blockers)
@@ -1458,7 +1592,8 @@ class Cli(unittest.TestCase):
         self.assertIn("boom", parsed["blockers"][0]["detail"])
 
     def test_missing_required_argument_is_a_usage_error(self):
-        code, _ = self.run_main(["--cwd", "/tmp"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, _ = self.run_main(["--cwd", "/tmp"])
         self.assertEqual(code, preflight.USAGE_ERROR)
 
     def test_help_exits_zero(self):

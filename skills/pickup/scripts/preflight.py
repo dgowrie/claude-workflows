@@ -47,8 +47,14 @@ Known bounds:
   a possibly incomplete answer, since a resume that cannot see its own pull
   request opens a duplicate.
 * A feature branch with no open PR is looked up across every PR state. A
-  merged one is reported as `branch_pr_merged` (a fact: Phase 1 branches fresh
-  from the default branch); a closed-unmerged one blocks as `branch-pr-closed`.
+  merged one whose head HEAD is, or is an ancestor of, is reported as
+  `branch_pr_merged` (a fact: Phase 1 branches fresh from the default branch);
+  one with later commits blocks as `branch-ahead-of-merged-pr`, and a
+  closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
+  it leaves the current branch for its own.
+* A repository with no remote blocks as `no-remote` and skips the `gh` lookups,
+  which would only fail. `commits_ahead_of_default` counts HEAD's commits beyond
+  `origin/<default>`, or is null when that ref is absent.
 * `gh`'s target repository is compared with the one `origin` names, and a
   difference blocks as `gh-base-repo-mismatch`. Skipped when either side cannot
   be resolved. A repository renamed since the remote was added also differs,
@@ -165,6 +171,26 @@ def _current_branch(cwd):
     return None
 
 
+def has_remote(cwd):
+    """Whether the repository has any remote. Unknown counts as having one, so a
+    failed `git remote` does not add a blocker of its own."""
+    code, remotes = run(["git", "remote"], cwd)
+    return code != 0 or bool(remotes.strip())
+
+
+def _commits_ahead_of_default(cwd, default):
+    """How many commits HEAD has beyond `origin/<default>`, or None when that
+    ref is absent or the count cannot be read."""
+    if not default or not _ref_exists(ORIGIN_PREFIX + default, cwd):
+        return None
+    code, out = run(
+        ["git", "rev-list", "--count", "{}{}..HEAD".format(ORIGIN_PREFIX, default)],
+        cwd,
+    )
+    count = out.strip()
+    return int(count) if code == 0 and count.isdigit() else None
+
+
 def _default_branch(cwd, current_branch, unborn):
     """The default branch, or None when it cannot be established.
 
@@ -273,6 +299,7 @@ def git_facts(cwd):
             "detached_head": False,
             "unborn_branch": False,
             "operation_in_progress": None,
+            "commits_ahead_of_default": None,
             "dirty_paths": [],
         }
 
@@ -311,6 +338,9 @@ def git_facts(cwd):
         "detached_head": detached,
         "unborn_branch": unborn,
         "operation_in_progress": _operation_in_progress(cwd),
+        "commits_ahead_of_default": (
+            None if unborn else _commits_ahead_of_default(cwd, default)
+        ),
         "dirty_paths": dirty,
     }
 
@@ -544,7 +574,7 @@ def gh_branch_prs(cwd, branch):
             "gh", "pr", "list",
             "--head", branch,
             "--state", "all",
-            "--json", "number,state,isCrossRepository",
+            "--json", "number,state,isCrossRepository,headRefOid",
             "--limit", "100",
         ],
         cwd,
@@ -595,6 +625,24 @@ def _origin_slug(cwd):
     return repo_slug(url) if code == 0 else None
 
 
+def _head_is_within(cwd, merged_head):
+    """Whether HEAD is the merged PR's head or an ancestor of it.
+
+    Ancestry of the default branch would not do: a squash merge leaves the
+    branch's own commits out of it. An absent oid or a failed lookup reads as
+    "not within", which blocks rather than guessing.
+    """
+    if not merged_head:
+        return False
+    code, head = run(["git", "rev-parse", "HEAD"], cwd)
+    if code != 0 or not head.strip():
+        return False
+    if head.strip() == merged_head:
+        return True
+    code, _ = run(["git", "merge-base", "--is-ancestor", "HEAD", merged_head], cwd)
+    return code == 0
+
+
 def find_run_prs(prs, handoff_doc, viewer):
     """The viewer's open PRs citing this handoff document, lowest number first.
 
@@ -629,6 +677,7 @@ def find_branch_pr(prs, branch):
 def collect(cwd, handoff_doc, paths=None):
     facts = git_facts(cwd)
     blockers = []
+    remote_present = has_remote(cwd) if facts["repo_root"] else True
 
     if not _probe(Path.is_dir, Path(cwd)):
         # An unreachable directory fails the same git call as a real directory
@@ -681,6 +730,12 @@ def collect(cwd, handoff_doc, paths=None):
                           "is no known base to branch from. `git remote set-head "
                           "origin --auto` usually fixes this.",
             })
+        if not remote_present:
+            blockers.append({
+                "code": "no-remote",
+                "detail": "The repository has no remote, so the run cannot push "
+                          "its branch or open a pull request.",
+            })
         if not facts["tree_clean"]:
             blockers.append({
                 "code": "dirty-tree",
@@ -714,6 +769,9 @@ def collect(cwd, handoff_doc, paths=None):
                       "the run could not open or update a PR.",
         })
 
+    # Without a remote `gh` fails every lookup, and the cause is already
+    # reported, so the lookups are skipped rather than blamed.
+    authenticated = authenticated and remote_present
     open_prs = gh_open_prs(cwd) if authenticated else None
     if authenticated and open_prs is not None and len(open_prs) >= PR_LIST_LIMIT:
         blockers.append({
@@ -753,9 +811,9 @@ def collect(cwd, handoff_doc, paths=None):
         and not facts["detached_head"]
         else None
     )
-    if current_branch_pr and (
-        not existing_pr or current_branch_pr["number"] != existing_pr["number"]
-    ):
+    # A resume checks its own branch out in Phase 1 and leaves this one, so what
+    # the current branch carries is not what the run would push onto.
+    if current_branch_pr and existing_pr is None:
         blockers.append({
             "code": "branch-has-other-pr",
             "detail": "{} already carries PR #{}, which is not this run's. "
@@ -769,7 +827,7 @@ def collect(cwd, handoff_doc, paths=None):
         branch and not facts["on_default_branch"] and not facts["detached_head"]
     )
     if authenticated and open_prs is not None and on_live_feature_branch \
-            and current_branch_pr is None:
+            and current_branch_pr is None and existing_pr is None:
         history = gh_branch_prs(cwd, branch)
         if history is None:
             if not any(b["code"] == "pr-lookup-failed" for b in blockers):
@@ -786,7 +844,15 @@ def collect(cwd, handoff_doc, paths=None):
             ]
             latest = max(same_repo, key=lambda pr: pr.get("number", 0), default=None)
             if latest and latest.get("state") == "MERGED":
-                branch_pr_merged = latest["number"]
+                if _head_is_within(cwd, latest.get("headRefOid")):
+                    branch_pr_merged = latest["number"]
+                else:
+                    blockers.append({
+                        "code": "branch-ahead-of-merged-pr",
+                        "detail": "{} carries commits PR #{} never merged. Branching "
+                                  "fresh from the default branch would leave them "
+                                  "behind.".format(branch, latest["number"]),
+                    })
             elif latest:
                 blockers.append({
                     "code": "branch-pr-closed",
