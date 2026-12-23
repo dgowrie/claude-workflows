@@ -8,14 +8,29 @@ the corroborating detail for the rest.
 
 Exit status is the three-state `landed? + suppressed?` result:
 
-    0  clean            review at head, no inline comments, nothing suppressed
-    1  triage-required  review at head withheld or posted findings
-    2  not-applicable   no review at head; re-request, or wait if one is pending
+    0  clean            current review at head, no inline comments, nothing suppressed
+    1  triage-required  current review at head withheld or posted findings
+    2  not-applicable   no current review at head; re-request, or wait if one is
+                        pending
     3  error            the query or the arguments failed; no verdict
 
 `landed?` and `suppressed?` cannot be answered independently: with no review at
 head there is nothing to suppress, so a head-scoped suppressed check reports the
 same zero for "clean" and for "never reviewed". Exit 2 keeps them distinct.
+
+A review at head is not always the current one. Re-requesting without a push
+leaves the previous review at head until the new one lands, so a review counts
+only when no Copilot request is pending and it was submitted after the latest
+Copilot request event. With no Copilot request event in a complete timeline, the
+pending check alone decides; a truncated window holding none decides nothing and
+reads not-applicable.
+
+Copilot's review reads the PR description, and a stale one produces findings on
+its own. Fixing one there changes no commit, so head-scoping cannot see it. A
+review also does not count when the description changed at or after the latest
+Copilot request (at or after the review itself when there is no request event).
+A title rename counts the same way, to be safe; it does not move `lastEditedAt`,
+so renames are read from their own timeline events.
 
 Inline comments fold into exit 1 alongside suppressed ones so that exit 0 is safe
 to read as "terminate". Both need the same loop action; the printout separates
@@ -34,6 +49,15 @@ REST adds an author-authored review artifact, so a PR that accumulated more than
 report not-applicable. Reaching it takes 50-plus replies with no push in between,
 roughly ten times anything measured, and the loop's round cap bounds the outcome
 to a wrong report rather than a hang.
+
+It also reads the newest 50 review-request events, for any reviewer. A PR whose
+newest 50 hold none of Copilot's reports the request time as unknown and reads
+not-applicable. That clears itself: the re-request it prescribes puts a Copilot
+event back into the window.
+
+Anyone's edit counts, a bot's included. A bot that rewrites the description after
+every review keeps the review at head stale, so the loop re-requests until its
+round cap and reports there; it never reads that state as clean.
 """
 import json
 import re
@@ -47,6 +71,7 @@ query($owner:String!, $repo:String!, $number:Int!) {
   repository(owner:$owner, name:$repo) {
     pullRequest(number:$number) {
       headRefOid
+      lastEditedAt
       reviewRequests(first:20) {
         nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } } }
       }
@@ -59,6 +84,18 @@ query($owner:String!, $repo:String!, $number:Int!) {
           body
         }
       }
+      timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT], last:50) {
+        filteredCount
+        nodes {
+          ... on ReviewRequestedEvent {
+            createdAt
+            requestedReviewer { __typename ... on Bot { login } ... on User { login } }
+          }
+        }
+      }
+      titleRenames: timelineItems(itemTypes:[RENAMED_TITLE_EVENT], last:1) {
+        nodes { ... on RenamedTitleEvent { createdAt } }
+      }
     }
   }
 }
@@ -69,6 +106,26 @@ query($owner:String!, $repo:String!, $number:Int!) {
 # re-request response. A filter built by equality against any one of them
 # silently never matches, which presents as a review that never lands.
 COPILOT = re.compile(r"copilot", re.IGNORECASE)
+
+
+def is_copilot(actor):
+    """Whether a GraphQL actor (a review author, or a requested reviewer) is Copilot.
+
+    Two independent conditions. Requiring __typename Bot excludes a human
+    collaborator whose login happens to contain "copilot", and the login match
+    stays a loose substring on purpose: the bot's login differs across API
+    surfaces, and anchoring it would trade a false positive for a false negative
+    on any future surface, which presents as a review that never lands.
+
+    Known false positive: Copilot's coding agent (`copilot-swe-agent`) is also a
+    Bot with "copilot" in its login, and its thread replies create review
+    artifacts that read here as reviewer verdicts.
+    """
+    # TODO: exclude Copilot's coding agent from the reviewer match (#151)
+    actor = actor or {}
+    return actor.get("__typename") == "Bot" and bool(COPILOT.search(actor.get("login") or ""))
+
+
 # Copilot marks withheld findings with a labelled, parenthesised count, but it
 # has moved that label between surfaces. It has been the <summary> text
 # ("Suppressed comments (N)", "Comments suppressed due to low confidence (N)")
@@ -455,6 +512,39 @@ def fetch(owner, repo, number):
     return repository["pullRequest"]
 
 
+# The request window held events but none of Copilot's, so whether one exists
+# outside it is unknown. Its own value, not None: None means "never requested",
+# and reading a truncated window as that would clear a stale review.
+UNKNOWN = object()
+
+
+def latest_copilot_request(timeline):
+    """Return the newest Copilot request time, None if there is none, or UNKNOWN.
+
+    The query fetches the newest events, so a Copilot request found in the window
+    is the latest one. Finding none proves there is none only when the window holds
+    every event; otherwise the answer is UNKNOWN.
+    """
+    times = [node["createdAt"] for node in timeline["nodes"]
+             if is_copilot(node.get("requestedReviewer"))]
+    if times:
+        return max(times)
+    if timeline["filteredCount"] > len(timeline["nodes"]):
+        return UNKNOWN
+    return None
+
+
+def latest_description_edit(pr):
+    """Return the newest description edit or title rename time, or None if neither."""
+    times = [node["createdAt"] for node in pr["titleRenames"]["nodes"]]
+    if pr["lastEditedAt"]:
+        times.append(pr["lastEditedAt"])
+    return max(times) if times else None
+
+
+NO_SUBMIT_TIME = "with no submit time"
+
+
 def main():
     if len(sys.argv) != 4:
         print(__doc__.strip(), file=sys.stderr)
@@ -476,32 +566,32 @@ def main():
     # GraphQL is the only surface that shows a pending Copilot request. Both
     # `gh pr view --json reviewRequests` and REST /requested_reviewers return
     # empty while one is outstanding, so an adapter reading either double-requests.
-    # Same two conditions as the review filter below. A human collaborator whose
-    # login contains "copilot" would otherwise read as a pending bot request,
-    # which parks the loop in wait instead of re-requesting.
+    # A human collaborator whose login contains "copilot" would otherwise read as
+    # a pending bot request, which parks the loop in wait instead of re-requesting.
+    # TODO: detect a full reviewRequests page, which can hide Copilot's request (#191)
     pending = [
-        reviewer["login"]
-        for reviewer in (node["requestedReviewer"] or {} for node in pr["reviewRequests"]["nodes"])
-        if reviewer.get("__typename") == "Bot" and COPILOT.search(reviewer.get("login") or "")
+        node["requestedReviewer"]["login"]
+        for node in pr["reviewRequests"]["nodes"]
+        if is_copilot(node["requestedReviewer"])
     ]
     print(f"pending {pending if pending else 'none'}")
+
+    latest_request = latest_copilot_request(pr["timelineItems"])
+    if latest_request is UNKNOWN:
+        timeline = pr["timelineItems"]
+        print(f"requested UNKNOWN (no Copilot request among the newest "
+              f"{len(timeline['nodes'])} of {timeline['filteredCount']})")
+    else:
+        print(f"requested {latest_request or 'none'}")
+    latest_edit = latest_description_edit(pr)
+    print(f"edited {latest_edit or 'none'}")
 
     at_head = None
     at_head_submitted = ""
     for review in pr["reviews"]["nodes"]:
         # Our own `:zap:` thread replies create author-authored COMMENTED review
         # artifacts with empty bodies. Only Copilot's reviews are verdicts.
-        #
-        # Two independent conditions. Requiring __typename Bot excludes a human
-        # collaborator whose login happens to contain "copilot", and the login
-        # match stays a loose substring on purpose: the bot's login differs
-        # across API surfaces, and anchoring it would trade a false positive
-        # that needs a hostile-named collaborator for a false negative on any
-        # future surface, which presents as a review that never lands.
-        author = review["author"] or {}
-        if author.get("__typename") != "Bot":
-            continue
-        if not COPILOT.search(author.get("login") or ""):
+        if not is_copilot(review["author"]):
             continue
         oid = (review["commit"] or {}).get("oid")
         count, findings, labels, undeclared = parse_suppressed(review["body"] or "")
@@ -517,7 +607,7 @@ def main():
         else:
             shown = f"{count} via {labels}"
         body_only = "n/a" if overview is None else overview.body_only
-        print(f"\n=== review {review['submittedAt']} {where} "
+        print(f"\n=== review {review['submittedAt'] or NO_SUBMIT_TIME} {where} "
               f"inline={inline} suppressed={shown} body_only={body_only}")
         if overview is not None:
             # A headline-only concern has no thread and no suppressed block, so an
@@ -549,11 +639,68 @@ def main():
     # detector scanning every review never reaches clean. That failure presents
     # as progress, which makes it worse than terminating early.
     if at_head is None:
-        print("\nNOT APPLICABLE: no Copilot review at head. Copilot does not "
-              "re-review on push, so this is silent abandonment, not clean. "
-              "Re-request, or wait if one is already pending.")
+        if pending:
+            print("\nNOT APPLICABLE: no Copilot review at head, and a Copilot request is "
+                  "pending. Wait for the review.")
+        else:
+            print("\nNOT APPLICABLE: no Copilot review at head. Copilot does not "
+                  "re-review on push, so this is silent abandonment, not clean. "
+                  "Nothing is pending: re-request.")
+        return NOT_APPLICABLE
+    # A re-request with no push leaves the previous review at head. It answers an
+    # earlier request, so its verdict is not the one being waited for. The pending
+    # flag and the request timeline are separate surfaces, and the review counts
+    # only when both agree it is current: a flag that never clears costs waits up
+    # to the round cap, while trusting either surface alone reads a stale review as
+    # current whenever the other one is right.
+    if pending:
+        # The flag alone cannot show the review is stale. Saying so when no request
+        # event is newer than the review, or the window cannot tell, matters at
+        # max_rounds: it is the only hint that the flag itself may be stuck. Never
+        # "re-request" here: that is the double-request trap.
+        stale_flag = ("the flag may be stale. Wait for the new review; if it is still "
+                      "pending at max_rounds, report the pending request: it may still "
+                      "be in flight.")
+        if latest_request is UNKNOWN:
+            reason = ("and the truncated request window cannot show which request the "
+                      f"review at head answers; {stale_flag}")
+        elif latest_request is not None and not at_head_submitted:
+            reason = ("and the review at head has no submit time, so it cannot be "
+                      f"ordered against the latest request; {stale_flag}")
+        # A tie counts as no newer event: one-second timestamps cannot order it.
+        elif latest_request is None or at_head_submitted >= latest_request:
+            reason = ("but no Copilot request event is newer than the review at head, so "
+                      f"{stale_flag}")
+        else:
+            reason = "so the review at head answers an earlier one. Wait for the new review."
+        print(f"\nNOT APPLICABLE: a Copilot request is pending, {reason}")
+        return NOT_APPLICABLE
+    if latest_request is UNKNOWN:
+        print("\nNOT APPLICABLE: the request window holds no Copilot request but is "
+              "truncated, so the review at head cannot be matched to one. Nothing is "
+              "pending: re-request.")
+        return NOT_APPLICABLE
+    # Strict: timestamps have one-second resolution, so a tie cannot be ordered.
+    if latest_request is not None and at_head_submitted <= latest_request:
+        print("\nNOT APPLICABLE: the review at head is not newer than the latest Copilot "
+              "request, so it answers an earlier one. Nothing is pending: re-request.")
+        return NOT_APPLICABLE
+    # Copilot may read the description at any point between the request and its
+    # review, so an edit in that span counts as unreviewed too. With no request
+    # event, the review's own time is the only bound. Ties are stale, as above.
+    if latest_request is not None:
+        reviewed_before, bound = latest_request, "the latest Copilot request"
+    else:
+        reviewed_before, bound = at_head_submitted, "the review at head"
+    if latest_edit is not None and latest_edit >= reviewed_before:
+        print(f"\nNOT APPLICABLE: the PR description or title changed at {latest_edit}, "
+              f"not before {bound}, so the review at head may not have read that change. "
+              "Nothing is pending: re-request.")
         return NOT_APPLICABLE
     inline, count, labels, parsed, undeclared, overview_reasons = at_head
+    # Every review on the head commit prints as AT HEAD, including one a later
+    # review superseded, so the verdict names the review it was computed from.
+    decided_by = f"review {at_head_submitted or NO_SUBMIT_TIME}"
     if not labels:
         withheld = "no suppressed block"
     elif undeclared:
@@ -569,9 +716,9 @@ def main():
     # is no longer trustworthy in either direction.
     if inline or parsed or undeclared or overview_reasons or (labels and (count is None or count > 0)):
         overview_detail = f"; overview: {'; '.join(overview_reasons)}" if overview_reasons else ""
-        print(f"\nTRIAGE REQUIRED: {inline} inline, {withheld}{overview_detail}.")
+        print(f"\nTRIAGE REQUIRED ({decided_by}): {inline} inline, {withheld}{overview_detail}.")
         return TRIAGE_REQUIRED
-    print("\nCLEAN: a review at head posted nothing and withheld nothing.")
+    print(f"\nCLEAN ({decided_by}): the review at head posted nothing and withheld nothing.")
     return CLEAN
 
 
