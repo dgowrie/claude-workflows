@@ -46,8 +46,9 @@ Documented user convention (global `CLAUDE.md`):
 
    **"Post" is not "submit".** "Post the comments", "post the drafts" or "put these on the PR"
    mean stage them as pending. If they are already pending, say so and stop. Submit only when
-   the user names the event ("submit the review", "submit as Comment") or says yes to a
-   question from you that names it. Draft PRs follow the same rule.
+   the user names the event ("submit as Comment") or says yes to a question from you that names
+   it. "Submit the review" names no event, so ask which one: Comment, Approve, or Request
+   changes. Draft PRs follow the same rule.
 2. **Never PATCH an existing draft comment.** `PATCH /pulls/comments/{id}` is a blind
    overwrite of whatever the user may be editing in the browser. Use delete-and-recreate.
 3. **Line numbers come from the file at the PR head SHA**, not diff offsets. Verify with
@@ -319,8 +320,9 @@ wait for acknowledgement, since the action was already approved.
 - **Side field.** Default to `RIGHT` (changed file). `LEFT` refers to the base file
   pre-change and is rare for draft review comments.
 - **`gh pr review` is disallowed in this skill.** Its flags (`--comment`, `--approve`,
-  `--request-changes`) all set a non-`PENDING` event. Always use `gh api .../reviews` without
-  `event` instead.
+  `--request-changes`) all set a non-`PENDING` event. Stage with `gh api .../reviews` and no
+  `event`. When hard rule 1 allows a submit, POST the event the user named to
+  `/pulls/{n}/reviews/{id}/events` for the pending review instead.
 
 ---
 
