@@ -46,6 +46,13 @@ Known bounds:
   first. A repo busy enough to fill it reports `pr-lookup-truncated` rather than
   a possibly incomplete answer, since a resume that cannot see its own pull
   request opens a duplicate.
+* A feature branch with no open PR is looked up across every PR state. A
+  merged one is reported as `branch_pr_merged` (a fact: Phase 1 branches fresh
+  from the default branch); a closed-unmerged one blocks as `branch-pr-closed`.
+* `gh`'s target repository is compared with the one `origin` names, and a
+  difference blocks as `gh-base-repo-mismatch`. Skipped when either side cannot
+  be resolved. A repository renamed since the remote was added also differs,
+  since `gh` reports the current name.
 * Only the `gh` calls carry a deadline. `git status` may legitimately run long
   on a large repo with a cold cache, and timing it out would convert a benign
   state into a blocker.
@@ -244,8 +251,9 @@ def _dirty_paths(porcelain):
         if len(entry) < 4:
             continue
         # A rename or copy is followed by a second field naming its origin; the
-        # destination, in this entry, is what exists now.
-        if entry[0] in "RC":
+        # destination, in this entry, is what exists now. Either status column
+        # can carry it: the second does for a moved file added with `git add -N`.
+        if entry[0] in "RC" or entry[1] in "RC":
             next(entries, None)
         paths.append(entry[3:])
     return paths
@@ -525,6 +533,68 @@ def gh_viewer(cwd):
     return login if code == 0 and login else None
 
 
+def gh_branch_prs(cwd, branch):
+    """Pull requests of every state whose head is `branch`, or None on failure.
+
+    `gh_open_prs` cannot see a branch whose pull request already merged or
+    closed, and "keep the feature branch" would then stack new work on it.
+    """
+    code, out = run(
+        [
+            "gh", "pr", "list",
+            "--head", branch,
+            "--state", "all",
+            "--json", "number,state,isCrossRepository",
+            "--limit", "100",
+        ],
+        cwd,
+        timeout=GH_TIMEOUT_SECONDS,
+    )
+    if code != 0 or not out.strip():
+        return None
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
+def gh_base_repo(cwd):
+    """`owner/name` of the repository `gh` will open pull requests on, or None.
+
+    `gh` picks its own target: a remote named `upstream` or `github` outranks
+    `origin`, and `gh repo set-default` overrides every remote.
+    """
+    code, out = run(
+        ["gh", "repo", "view", "--json", "nameWithOwner",
+         "--jq", ".nameWithOwner"],
+        cwd,
+        timeout=GH_TIMEOUT_SECONDS,
+    )
+    slug = out.strip()
+    return slug if code == 0 and slug else None
+
+
+def repo_slug(url):
+    """`owner/name` from a git remote URL in any of its common forms, or None."""
+    url = url.strip().rstrip("/")
+    if url.endswith(".git"):
+        url = url[: -len(".git")]
+    if "://" in url:
+        path = urlparse(url).path
+    elif ":" in url:
+        path = url.split(":", 1)[1]
+    else:
+        return None
+    parts = [part for part in path.split("/") if part]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else None
+
+
+def _origin_slug(cwd):
+    code, url = run(["git", "remote", "get-url", "origin"], cwd)
+    return repo_slug(url) if code == 0 else None
+
+
 def find_run_prs(prs, handoff_doc, viewer):
     """The viewer's open PRs citing this handoff document, lowest number first.
 
@@ -584,35 +654,40 @@ def collect(cwd, handoff_doc, paths=None):
             "detail": "The repository has no commit yet, so there is no branch "
                       "to build on.",
         })
-    elif facts["operation_in_progress"]:
-        blockers.append({
-            "code": "operation-in-progress",
-            "detail": "A {} is stopped partway. The run's next commit would "
-                      "complete it, and a stopped merge would make that a "
-                      "merge commit. Finish or abort it first.".format(
-                          facts["operation_in_progress"]
-                      ),
-        })
-    elif facts["detached_head"]:
-        blockers.append({
-            "code": "detached-head",
-            "detail": "HEAD is detached, so there is no branch to keep. "
-                      "Committing here orphans the work.",
-        })
-    elif facts["default_branch"] is None:
-        blockers.append({
-            "code": "default-branch-unknown",
-            "detail": "The default branch could not be established, so there "
-                      "is no known base to branch from. `git remote set-head "
-                      "origin --auto` usually fixes this.",
-        })
-    elif not facts["tree_clean"]:
-        blockers.append({
-            "code": "dirty-tree",
-            "detail": "Uncommitted or untracked changes: {}.".format(
-                ", ".join(facts["dirty_paths"][:10])
-            ),
-        })
+    else:
+        # Past the links above the remaining facts are trustworthy, and none of
+        # these depends on another, so each is reported rather than only the
+        # first: a reader who fixes one should not then meet a second that was
+        # knowable from the start.
+        if facts["operation_in_progress"]:
+            blockers.append({
+                "code": "operation-in-progress",
+                "detail": "A {} is stopped partway. The run's next commit would "
+                          "complete it, and a stopped merge would make that a "
+                          "merge commit. Finish or abort it first.".format(
+                              facts["operation_in_progress"]
+                          ),
+            })
+        if facts["detached_head"]:
+            blockers.append({
+                "code": "detached-head",
+                "detail": "HEAD is detached, so there is no branch to keep. "
+                          "Committing here orphans the work.",
+            })
+        if facts["default_branch"] is None:
+            blockers.append({
+                "code": "default-branch-unknown",
+                "detail": "The default branch could not be established, so there "
+                          "is no known base to branch from. `git remote set-head "
+                          "origin --auto` usually fixes this.",
+            })
+        if not facts["tree_clean"]:
+            blockers.append({
+                "code": "dirty-tree",
+                "detail": "Uncommitted or untracked changes: {}.".format(
+                    ", ".join(facts["dirty_paths"][:10])
+                ),
+            })
 
     doc = Path(handoff_doc)
     doc_readable = bool(_probe(Path.is_file, doc)) and os.access(str(doc), os.R_OK)
@@ -689,6 +764,51 @@ def collect(cwd, handoff_doc, paths=None):
                       ),
         })
 
+    branch_pr_merged = None
+    on_live_feature_branch = (
+        branch and not facts["on_default_branch"] and not facts["detached_head"]
+    )
+    if authenticated and open_prs is not None and on_live_feature_branch \
+            and current_branch_pr is None:
+        history = gh_branch_prs(cwd, branch)
+        if history is None:
+            if not any(b["code"] == "pr-lookup-failed" for b in blockers):
+                blockers.append({
+                    "code": "pr-lookup-failed",
+                    "detail": "`gh` could not list earlier pull requests on {}, "
+                              "so whether the branch was already merged or "
+                              "closed is unknown.".format(branch),
+                })
+        else:
+            same_repo = [
+                pr for pr in history
+                if not pr.get("isCrossRepository") and pr.get("state") != "OPEN"
+            ]
+            latest = max(same_repo, key=lambda pr: pr.get("number", 0), default=None)
+            if latest and latest.get("state") == "MERGED":
+                branch_pr_merged = latest["number"]
+            elif latest:
+                blockers.append({
+                    "code": "branch-pr-closed",
+                    "detail": "{} last carried PR #{}, which was closed without "
+                              "merging. Whether to build on abandoned work is "
+                              "not the run's call.".format(branch, latest["number"]),
+                })
+
+    if authenticated:
+        base_repo = gh_base_repo(cwd)
+        origin_repo = _origin_slug(cwd)
+        if base_repo and origin_repo and base_repo.lower() != origin_repo.lower():
+            blockers.append({
+                "code": "gh-base-repo-mismatch",
+                "detail": "`gh` targets {} but origin is {}, so the run's pull "
+                          "request would open on the wrong repository. Check "
+                          "`gh repo set-default` and any `upstream` remote; a "
+                          "renamed repository shows up the same way.".format(
+                              base_repo, origin_repo
+                          ),
+            })
+
     owners = (
         codeowners_for(facts["repo_root"], paths)
         if facts["repo_root"] and paths
@@ -701,6 +821,7 @@ def collect(cwd, handoff_doc, paths=None):
         "gh_auth_state": auth_state,
         "existing_pr": existing_pr,
         "current_branch_pr": current_branch_pr,
+        "branch_pr_merged": branch_pr_merged,
         "codeowners": owners,
         "blockers": blockers,
     })

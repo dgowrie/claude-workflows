@@ -34,8 +34,12 @@ def load():
 
 preflight = load()
 REAL_RUN = preflight.run
+# Captured before setUpModule replaces them with defaults for the other tests.
+REAL_GH_BRANCH_PRS = getattr(preflight, "gh_branch_prs", None)
+REAL_GH_BASE_REPO = getattr(preflight, "gh_base_repo", None)
 
 _isolated_environment = None
+_default_gh_lookups = []
 
 
 def setUpModule():
@@ -60,9 +64,23 @@ def setUpModule():
     # `patch.dict` cannot delete keys; `stop` restores it. Left set, it
     # overrides the remote-derived host every GhAuthState test asserts.
     os.environ.pop("GH_HOST", None)
+    # Default the two lookups added after the first tests were written to
+    # "nothing to report", so tests that mock only the older `gh` calls never
+    # reach the real CLI. Tests of the new behavior patch them again.
+    global _default_gh_lookups
+    _default_gh_lookups = [
+        mock.patch.object(preflight, "gh_branch_prs", return_value=[],
+                          create=True),
+        mock.patch.object(preflight, "gh_base_repo", return_value=None,
+                          create=True),
+    ]
+    for patcher in _default_gh_lookups:
+        patcher.start()
 
 
 def tearDownModule():
+    for patcher in _default_gh_lookups:
+        patcher.stop()
     _isolated_environment.stop()
 
 
@@ -401,6 +419,16 @@ class GitFacts(unittest.TestCase):
     def test_staged_rename_reports_the_new_path(self):
         repo = make_repo()
         git(repo, "mv", "README.md", "RENAMED.md")
+        facts = preflight.git_facts(repo)
+        self.assertEqual(facts["dirty_paths"], ["RENAMED.md"])
+
+    def test_intent_to_add_rename_reports_the_new_path_and_drops_the_origin(self):
+        """`git add -N` on a moved file reports the rename in the second status
+        column. Reading only the first left the origin path in the list, and a
+        garbled one at that."""
+        repo = make_repo()
+        (repo / "README.md").rename(repo / "RENAMED.md")
+        git(repo, "add", "-N", "RENAMED.md")
         facts = preflight.git_facts(repo)
         self.assertEqual(facts["dirty_paths"], ["RENAMED.md"])
 
@@ -862,6 +890,183 @@ class FindBranchPr(unittest.TestCase):
         self.assertIsNone(preflight.find_branch_pr(prs, "feat/thing"))
 
 
+class RepoSlug(unittest.TestCase):
+    def test_remote_forms_reduce_to_owner_and_name(self):
+        for url in (
+            "https://github.com/owner/name.git",
+            "https://github.com/owner/name",
+            "git@github.com:owner/name.git",
+            "ssh://git@github.com/owner/name.git",
+            "https://github.com/owner/name/",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(preflight.repo_slug(url), "owner/name")
+
+    def test_unparsable_url_is_none(self):
+        for url in ("", "name", "/local/path-only"):
+            with self.subTest(url=url):
+                self.assertIsNone(preflight.repo_slug(url))
+
+
+class BranchHistory(unittest.TestCase):
+    """A feature branch whose pull request already merged or closed is not
+    the live branch Phase 1 assumes: "keep it" would stack new work on commits
+    that are already in the default branch, or on work someone abandoned."""
+
+    def collect(self, history, **extra):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        prs = extra.pop("prs", [])
+        with mock.patch.object(preflight, "gh_open_prs", return_value=prs), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=history):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def codes(self, result):
+        return [b["code"] for b in result["blockers"]]
+
+    def test_merged_pr_is_reported_as_a_fact_not_a_blocker(self):
+        result = self.collect([{"number": 6, "state": "MERGED",
+                                "isCrossRepository": False}])
+        self.assertEqual(result["branch_pr_merged"], 6)
+        self.assertEqual(result["blockers"], [])
+
+    def test_closed_unmerged_pr_blocks(self):
+        result = self.collect([{"number": 6, "state": "CLOSED",
+                                "isCrossRepository": False}])
+        self.assertIn("branch-pr-closed", self.codes(result))
+        self.assertIsNone(result["branch_pr_merged"])
+
+    def test_the_most_recent_pr_decides(self):
+        history = [
+            {"number": 3, "state": "CLOSED", "isCrossRepository": False},
+            {"number": 8, "state": "MERGED", "isCrossRepository": False},
+        ]
+        result = self.collect(history)
+        self.assertEqual(result["branch_pr_merged"], 8)
+        self.assertNotIn("branch-pr-closed", self.codes(result))
+
+    def test_fork_prs_sharing_the_branch_name_are_ignored(self):
+        result = self.collect([{"number": 6, "state": "MERGED",
+                                "isCrossRepository": True}])
+        self.assertIsNone(result["branch_pr_merged"])
+        self.assertEqual(result["blockers"], [])
+
+    def test_a_live_pr_on_the_branch_outranks_the_history(self):
+        """The branch is in use, so earlier PRs on it are not what the run
+        should react to."""
+        live = [make_pr(9, citing("handoff-thing.md"), head="feat/thing")]
+        history = [{"number": 6, "state": "CLOSED", "isCrossRepository": False}]
+        result = self.collect(history, prs=live)
+        self.assertNotIn("branch-pr-closed", self.codes(result))
+
+    def test_failed_history_lookup_blocks(self):
+        result = self.collect(None)
+        self.assertIn("pr-lookup-failed", self.codes(result))
+
+    def test_default_branch_skips_the_lookup(self):
+        repo = make_repo()
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs") as lookup:
+            result = preflight.collect(repo, make_handoff_doc())
+        lookup.assert_not_called()
+        self.assertIsNone(result["branch_pr_merged"])
+
+    def test_lookup_asks_for_every_state_on_the_branch(self):
+        captured = {}
+
+        def fake_run(args, cwd, timeout=None):
+            captured["args"] = args
+            return 0, "[]"
+
+        with mock.patch.object(preflight, "run", side_effect=fake_run):
+            history = REAL_GH_BRANCH_PRS(".", "feat/thing")
+        self.assertEqual(history, [])
+        self.assertIn("--state", captured["args"])
+        self.assertEqual(captured["args"][captured["args"].index("--state") + 1], "all")
+        self.assertEqual(captured["args"][captured["args"].index("--head") + 1],
+                         "feat/thing")
+
+
+class BaseRepo(unittest.TestCase):
+    """`gh` resolves its target repository itself, ahead of `origin` when an
+    `upstream` or `github` remote exists, or `gh repo set-default` says
+    otherwise. An unattended run in a fork would open its PR on the parent."""
+
+    def collect(self, base, origin_url):
+        repo = make_repo()
+        git(repo, "remote", "add", "origin", origin_url)
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_base_repo", return_value=base):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def test_matching_repository_does_not_block(self):
+        result = self.collect("me/fork", "git@github.com:me/fork.git")
+        self.assertNotIn("gh-base-repo-mismatch",
+                         [b["code"] for b in result["blockers"]])
+
+    def test_comparison_ignores_case(self):
+        result = self.collect("Me/Fork", "https://github.com/me/fork.git")
+        self.assertNotIn("gh-base-repo-mismatch",
+                         [b["code"] for b in result["blockers"]])
+
+    def test_a_different_target_blocks(self):
+        result = self.collect("parent/fork", "git@github.com:me/fork.git")
+        self.assertIn("gh-base-repo-mismatch",
+                      [b["code"] for b in result["blockers"]])
+
+    def test_unresolved_target_is_not_a_mismatch(self):
+        result = self.collect(None, "git@github.com:me/fork.git")
+        self.assertNotIn("gh-base-repo-mismatch",
+                         [b["code"] for b in result["blockers"]])
+
+    def test_lookup_runs_gh_repo_view(self):
+        captured = {}
+
+        def fake_run(args, cwd, timeout=None):
+            captured["args"] = args
+            return 0, "me/fork\n"
+
+        with mock.patch.object(preflight, "run", side_effect=fake_run):
+            slug = REAL_GH_BASE_REPO(".")
+        self.assertEqual(slug, "me/fork")
+        self.assertEqual(captured["args"][:3], ["gh", "repo", "view"])
+
+
+class IndependentBlockers(unittest.TestCase):
+    """A reader fixing the first reported blocker should not then meet a
+    second one that was knowable from the start."""
+
+    def test_detached_head_and_dirty_tree_are_both_reported(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "--detach")
+        (repo / "stray.txt").write_text("x\n")
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("detached-head", codes)
+        self.assertIn("dirty-tree", codes)
+
+    def test_a_stopped_operation_and_a_dirty_tree_are_both_reported(self):
+        repo = make_repo()
+        start_empty_cherry_pick(repo)
+        (repo / "stray.txt").write_text("x\n")
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("operation-in-progress", codes)
+        self.assertIn("dirty-tree", codes)
+
+
 class Blockers(unittest.TestCase):
     """Only mechanically determinable blockers belong here. Semantic ones (a doc
     contradicting its issue, an irreversible change) stay model judgment in
@@ -1042,6 +1247,14 @@ class Blockers(unittest.TestCase):
         yield "branch-has-other-pr", repo_with(on_feature), doc, {
             "prs": [make_pr(4, head="feat/thing")]
         }
+        yield "branch-pr-closed", repo_with(on_feature), doc, {
+            "branch_prs": [{"number": 6, "state": "CLOSED",
+                            "isCrossRepository": False}]
+        }
+        yield "gh-base-repo-mismatch", repo_with(
+            lambda repo: git(repo, "remote", "add", "origin",
+                             "git@github.com:me/fork.git")
+        ), doc, {"base_repo": "parent/fork"}
 
     def test_every_blocker_code_is_produced_and_carries_a_detail(self):
         """A blocker without a detail tells the reader that something is wrong
@@ -1057,7 +1270,11 @@ class Blockers(unittest.TestCase):
                  mock.patch.object(preflight, "gh_auth_state",
                                    return_value=options.get("authed", "ok")), \
                  mock.patch.object(preflight, "gh_viewer",
-                                   return_value=options.get("viewer", VIEWER)):
+                                   return_value=options.get("viewer", VIEWER)), \
+                 mock.patch.object(preflight, "gh_branch_prs",
+                                   return_value=options.get("branch_prs", [])), \
+                 mock.patch.object(preflight, "gh_base_repo",
+                                   return_value=options.get("base_repo")):
                 result = preflight.collect(cwd, doc)
                 blockers = {b["code"]: b for b in result["blockers"]}
                 self.assertIn(code, blockers)
