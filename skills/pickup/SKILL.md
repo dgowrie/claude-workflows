@@ -11,7 +11,7 @@ The other end of [`/handoff`](../handoff/SKILL.md). `/handoff` compacts a sessio
 
 Read [`TRIAGE.md`](TRIAGE.md) at Phase 0. It carries the classification taxonomies, the mode thresholds, and every artifact format this file refers to.
 
-Fork workflows are out of scope: the run works on a branch of the repository its pull request targets. With an `upstream` remote, `gh` resolves it ahead of `origin`, so a fork's own pull requests read as cross-repository and the resume and branch checks do not see them.
+Fork workflows are out of scope: the run works on a branch of the repository its pull request targets. With an `upstream` remote, `gh` resolves it ahead of `origin`, so a fork's own pull requests read as cross-repository and the resume and branch checks do not see them. Preflight compares the repository `gh` targets with the one `origin` names and blocks as `gh-base-repo-mismatch` when they differ, which is what keeps an unattended run from opening its pull request on the parent.
 
 Run `gh` and `preflight.py` outside the command sandbox. The sandbox cannot reach the credential keyring, so `gh auth status` exits 1 there and a working install reports as unauthenticated.
 
@@ -38,11 +38,12 @@ For the mode gate, strictness runs `afk` < `semi` < `hitl`. The order is by how 
    ```
 
    That installed path is the one to use. A run happens in the project the handoff document describes, which is almost never this repo, so a repo-relative path resolves to nothing.
-2. Write the triage file immediately, carrying the preflight result and any blockers it reported. Every later step updates it in place, and every stop below updates it before stopping, so the run always leaves this artifact behind.
+2. Write the triage file immediately, carrying the preflight result and any blockers it reported. Every later step updates it in place, and every stop below updates it before stopping, so the run always leaves this artifact behind. When preflight reported an `existing_pr`, append a dated section to the existing file instead of rewriting it, so the earlier run's record survives.
 3. On a non-zero exit, stop. On exit 1 (blocked) or 3 (the script crashed) print each blocker with its detail; on exit 2 (usage error) or any other code print the raw output. This holds in every mode, and `--force` does not reach it.
 4. Read the handoff document and every issue, PR, and file it references. Preflight checked only the handoff document itself, so a reference that cannot be read is an Unreadable input hard blocker: stop, printed the same way as a preflight blocker.
+   When preflight reported an `existing_pr`, this is a resume: skip steps 5 through 8, take the acceptance criteria, Decisions Log, and mode from the pull request's description, and go to Phase 1. Re-classifying would re-litigate decisions the earlier run already took and could halt a run that was already cleared. The attempt and cycle counts for Phases 3 and 4 also come from the description, so a resume does not reset a cap.
 5. Build the acceptance criteria table, fixing each criterion's verification method now, while the work still looks easy.
-6. Classify every open question against the taxonomies in `TRIAGE.md`. A hard blocker stops the run here, printed the same way as a preflight blocker.
+6. Classify the handoff's task itself, then every open question, against the taxonomies in `TRIAGE.md`. A task that is a security fix, or an irreversible or outward-facing change, is a hard blocker even when no open question names it. A hard blocker stops the run here, printed the same way as a preflight blocker. The way past one is to amend the handoff document and run again.
 7. Count the user-visible judgment calls and recommend a mode.
 8. Apply the mode gate. When the recommended mode is stricter than the requested one (`afk` < `semi` < `hitl`), print the mismatch, name the forks that caused it, and stop unless `--force` is present. Then follow the mode's row in the table above.
 
@@ -50,9 +51,9 @@ Phase 0 is done when every acceptance criterion carries a verification method, e
 
 ## Phase 1: Branch
 
-When preflight reported an `existing_pr`, this run is a resume. Check it out with `gh pr checkout <existing_pr.number>`, which also handles a branch that is not local yet; if the local branch has diverged from the pull request's head, stop rather than reconcile the two. Then read the description for the state the earlier run reached, and re-enter at the phase its Outstanding section points to.
+When preflight reported an `existing_pr`, this run is a resume. Check it out with `gh pr checkout <existing_pr.number>`, which also handles a branch that is not local yet. Never pass `--force`: it resets the local branch to the remote and discards unpushed commits. A non-zero exit means the local branch has diverged from the pull request's head (the checkout fast-forwards or fails), so stop and report it rather than reconcile the two. Then read the description for the state the earlier run reached, and re-enter at the phase on its `Phase:` line.
 
-Otherwise, on the default branch, branch as `type/<issue#>-<slug>`, taking the issue from the handoff document and falling back to `type/<slug>` from its title. `type` is the Conventional Commits type matching the work. Branch from `origin/<default_branch>` after fetching when the repo has a remote, and from the local `<default_branch>` when it does not; take `default_branch` from the Phase 0 preflight JSON rather than assuming `main`, since preflight resolves it and repos differ. On a feature branch already, keep it; the handoff most likely came from a session that made it. Preflight has already blocked the run (`branch-has-other-pr`) if that branch carries a pull request other than this run's.
+Otherwise, on the default branch, branch as `type/<issue#>-<slug>`, taking the issue from the handoff document and falling back to `type/<slug>` from its title. `type` is the Conventional Commits type matching the work. Branch from `origin/<default_branch>` after fetching when the repo has a remote, and from the local `<default_branch>` when it does not; take `default_branch` from the Phase 0 preflight JSON rather than assuming `main`, since preflight resolves it and repos differ. On a feature branch already, keep it; the handoff most likely came from a session that made it. The exception is a branch whose earlier pull request already merged (preflight's `branch_pr_merged`): its commits are in the default branch, so treat the run as on the default branch and branch fresh. A branch whose pull request was closed without merging is a preflight blocker (`branch-pr-closed`). Preflight has already blocked the run (`branch-has-other-pr`) if that branch carries a pull request other than this run's.
 
 Phase 1 is done when the branch is a feature branch and its name has been printed.
 
@@ -60,8 +61,8 @@ Phase 1 is done when the branch is a feature branch and its name has been printe
 
 1. Work criterion by criterion, red first: write the failing test, confirm it fails, then implement to green.
 2. Keep commits discrete, mapping to logical units rather than to time spent.
-3. Open a **draft** pull request as soon as the first commit exists. Its body's first line is exactly ``Picked up from `<handoff-basename>`.``, and every later update keeps that line intact: preflight matches it literally, so a reworded citation makes the run unfindable. The description is this run's canonical status surface, and it is also how a later run finds this one; opening it early is what makes a resume possible after the session dies.
-4. Update the description at every phase boundary from here on.
+3. Push the branch and open a **draft** pull request as soon as the first commit exists. Its body's first line begins with ``Picked up from `<handoff-basename>`.``, and every later update keeps that sentence intact: preflight matches it literally anywhere in the body, so a reworded citation makes the run unfindable. The description is this run's canonical status surface, and it is also how a later run finds this one; opening it early is what makes a resume possible after the session dies.
+4. Update the description at every phase boundary from here on, including its `Phase:` line and the Phase 3 attempt and Phase 4 cycle counts, which a resume reads.
 5. For each judgment call, build the reversible option, add its Decisions Log row, and leave a `:notebook:` inline comment where the decision shows up in the diff.
 
 Phase 2 is done when every acceptance criterion carries evidence or is explicitly marked unverified.
@@ -74,40 +75,44 @@ Checks can take a few minutes to register after a push, so "no checks reported" 
 
 Cap fix-and-push attempts at 3. When the cap is reached, or a failure also reproduces on `origin/<default_branch>` and so predates this run, stop: the pull request stays a draft, the failure goes under Outstanding with what was tried, and the run notifies. A run that cannot get to green says so rather than handing a red pull request to review.
 
-Phase 3 is done when the suite, typecheck, and lint are green locally and CI is green on the pushed head, or the repository has no CI and the description records that.
+Phase 3 is done when the suite, typecheck, and lint are green locally and CI is green on the pushed head, or the repository has no CI and the description records that. Any later push, including every Phase 4 fix, puts that condition back in force: it must hold again on the final head before Phase 5.
 
 ## Phase 4: Review cycle
 
-One cycle is `/pr-review-bot-loop` to a clean pass, then `/pr-review-adversarial`. Fixes from the adversarial pass invalidate the clean bot pass, so a cycle that lands fixes is followed by another cycle.
+One cycle is `/pr-review-bot-loop` to a clean pass, then `/pr-review-adversarial`. A fix from either pass, or from a CI failure, invalidates the clean bot pass, so a cycle that lands fixes is followed by another cycle. A CI-fix push counts against the Phase 3 attempt cap as well.
 
-Route each finding:
+A clean bot pass is the bot loop ending on its own judged-valid condition (no unresolved finding it judges valid), not its `clean?` signal alone, which can read clean while real findings sit in suppressed comments. A bot loop that ends at its `max_rounds` limit has not converged: stop through the cycle-cap path below. When no automated reviewer is configured (the loop reports `not-applicable` even after a re-request), record that in the description and run the cycle as the adversarial pass alone.
+
+Route each finding. The called skills use their own verdict words: map a bot finding judged `accept` to Confirmed, `reject` to Wrong, and `nuance` to Wrong when it changes nothing and to Confirmed when it changes the fix; an adversarial `SURVIVES`, `UNDERSTATED`, or `REINSTATED` is Confirmed and `REFUTED` is Wrong.
 
 | Finding | Action |
 | --- | --- |
-| Confirmed | Fix, commit, reply `:zap: <hash>` |
-| Wrong | Reply `:thought_balloon: <rationale>`, leave the thread open |
+| Confirmed | Fix, commit, and put the disposition (`:zap: <hash>`) in the thread reply when the finding has a thread, otherwise in the commit message |
+| Wrong | Reply `:thought_balloon: <rationale>` and leave the thread open when it has a thread, otherwise record it as a Decisions Log row |
 | Real but past the acceptance criteria | Record under Outstanding; raise a follow-up issue when it warrants one |
+
+Only bot findings have threads. Adversarial findings come from local subagents, and the skill writes nothing to GitHub, so there is nothing to reply to.
 
 Cap the run at 3 cycles. On exhaustion, stop without entering Phase 5: the pull request stays a draft, no reviewer is requested, the description's Outstanding section records what remains open and why, and the run notifies. A run that reports honestly on an unconverged pull request is worth more than one that keeps grinding or declares victory.
 
-Phase 4 is done when a full cycle completes with a clean bot pass and zero new confirmed findings.
+Phase 4 is done when a full cycle completes with a clean bot pass and zero new Confirmed findings (findings routed to Outstanding do not count), and CI is green on the final head.
 
 ## Phase 5: Hand back
 
-Mark the pull request ready for review. Resolve reviewers by re-running preflight over the changed files, keeping the arguments from Phase 0 and adding `--paths`:
+Confirm CI is green on the final head, then mark the pull request ready for review. GitHub requests the code owners from the base branch's CODEOWNERS file when a draft becomes ready, so that part needs no action. Resolve a reviewer to report, and the fallback below, by re-running preflight over the changed files (`git diff --name-only origin/<default_branch>...HEAD`), keeping the arguments from Phase 0 and adding `--paths`:
 
 ```bash
 ~/.claude/skills/pickup/scripts/preflight.py --handoff-doc <path> --cwd <repo> --paths <changed files>
 ```
 
-Phase 5 consumes only the `codeowners` field, so a non-zero exit here is worth printing but does not abort the hand-back: by this point the run's own PR exists and a build artifact left in the tree is enough to report a blocker. When `codeowners.readable` is false, CODEOWNERS exists but could not be read: say so in the summary, naming the file, rather than reporting that nobody owns the code. Fall back to a reviewer named in the handoff document, labelled as a fallback, and when neither yields one, say so rather than guessing at a person. Update the description a final time and print a summary: criteria met, criteria unverified, decisions taken, anything outstanding.
+Phase 5 consumes only the `codeowners` field, which preflight reads from the working tree, so a pull request that edits CODEOWNERS can report owners that differ from the ones GitHub requested, so a non-zero exit here is worth printing but does not abort the hand-back: by this point the run's own PR exists and a build artifact left in the tree is enough to report a blocker. When `codeowners.readable` is false, CODEOWNERS exists but could not be read: say so in the summary, naming the file, rather than reporting that nobody owns the code. Fall back to a reviewer named in the handoff document, labelled as a fallback, and when neither yields one, say so rather than guessing at a person. When requesting a reviewer yourself, drop the run's own login and any email owner, and pass a team as `org/team`. Update the description a final time and print a summary: criteria met, criteria unverified, decisions taken, anything outstanding.
 
 Phase 5 is done when the pull request is ready for review, a reviewer is requested or their absence is stated, and the summary is printed.
 
 ## Mandate
 
-Invoking this skill authorizes it, for this run only and only on the run's pull request, to do the following without asking again: commit and push to the run's branch; open the draft pull request and edit its description; post `:notebook:` inline comments and review replies on it; request reviewers, including re-requesting an automated reviewer; mark it ready for review; and open follow-up issues for out-of-scope findings. The run's pull request is the one it opened in Phase 2, or the `existing_pr` it resumed in Phase 1. This is a deliberate carve-out: the standing convention is to stage review comments for the human to submit, and an unattended run has nobody to ask.
+Invoking this skill authorizes it, for this run only and only on the run's pull request, to do the following without asking again: commit and push to the run's branch; open the draft pull request and edit its description; post `:notebook:` inline comments and review replies on it; request reviewers, including re-requesting an automated reviewer; mark it ready for review; and open follow-up issues for out-of-scope findings. The run's pull request is the one it opened in Phase 2, or the `existing_pr` it resumed in Phase 1. This is a deliberate carve-out: the standing convention is to stage review comments for the human to submit, and an unattended run has nobody to ask. It is also the explicit authorization that `/pr-review-bot-loop` ("act only with explicit authorization") and `/pr-review-batching` (confirm before posting a reply) require, so within this run those confirmations are already given and a stall waiting for one is a defect.
 
 These stay the human's, in every mode: merging, force-pushing, changing repository visibility, and touching any pull request other than the run's own.
 
-Notify at exactly these moments, so that a notification always means something happened: any Phase 0 stop (a preflight blocker or crash, a triage hard blocker, or a mode mismatch halt), a Phase 3 stop, cycle-cap exhaustion, and successful completion. Notify with the `PushNotification` tool where the session has it; otherwise make the notice the last line of output.
+Notify at every stop and at completion, so that a notification always means something happened or someone is waiting: any Phase 0 stop (a preflight blocker or crash, a triage hard blocker, a mode mismatch halt, or the `semi` and `hitl` triage stops), a diverged-branch stop in Phase 1, a Phase 3 stop, `semi`'s phase-boundary stops, cycle-cap exhaustion, and successful completion. Notify with the `PushNotification` tool where the session has it; otherwise make the notice the last line of output.

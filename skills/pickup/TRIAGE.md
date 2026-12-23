@@ -6,7 +6,7 @@ Triage is the only gate protecting an unattended run. Everything downstream inhe
 
 ## Classifying an open question
 
-Each open question lands in exactly one class. Work down the list and stop at the first match.
+Classify the handoff's task itself first: a task that is a security fix or an irreversible change is a hard blocker whether or not any open question names it. Then each open question lands in exactly one class. Work down the list and stop at the first match.
 
 ### Hard blockers
 
@@ -16,7 +16,8 @@ Stop the run. These hold in every mode, and `--force` does not reach them.
 | --- | --- |
 | Unreadable input | The handoff document, or an issue, PR, or file it depends on, cannot be read. |
 | Contradiction | The handoff document and its linked issue disagree about an acceptance criterion. |
-| Irreversible or outward-facing | Schema or data migration, public API or contract change, repo visibility, credentials, auth, anything published to an external service. |
+| Irreversible or outward-facing | Schema or data migration, public API or contract change, repo visibility, credentials, auth, anything published to an external service beyond the run's own pull request. |
+| Security fix | The task is a fix for a vulnerability. A pull request on a public repository discloses it before a human has decided to, and disclosure cannot be undone. |
 | Expensive to reverse | The decision sets a pattern other code will copy, defines a component's public props, or establishes a layout other views inherit. See the reversibility split below. |
 | Unverifiable criterion | An acceptance criterion with no stated way to prove it and none inferable. A run cannot claim an unmeasurable criterion is met. |
 | Missing access | Credentials absent, a required service down, a repo unreachable. |
@@ -79,7 +80,7 @@ A criterion proven only by tier 3 stays unverified in the summary. Reporting it 
 
 ### Triage file
 
-Written beside the handoff document as `<handoff-basename>.triage.md` as soon as preflight returns, then updated in place as triage proceeds and once more at whatever point the run stops. When that directory is not writable, it goes to the session scratchpad and the run prints the path.
+Written beside the handoff document as `<handoff-basename>.triage.md` as soon as preflight returns, then updated in place as triage proceeds and once more at whatever point the run stops. When that directory is not writable, or the handoff document sits inside the repository (an untracked file there would dirty the tree and block a resume's preflight), it goes to the session scratchpad and the run prints the path.
 
 Writing it first is the whole point: this is the one artifact whose value survives a run that never reaches a pull request, and the runs that never reach one are exactly the runs that stop early. A triage file written only at the end of a successful triage would be missing from every blocked run, which is when its `## Blockers` section is the only record of what happened.
 
@@ -89,6 +90,7 @@ Writing it first is the whole point: this is the one artifact whose value surviv
 - Mode requested / recommended: afk / afk
 - Preflight: clear (exit 0)
 - Branch: feat/123-feature-card-layout
+- Resumed: no (a resume appends a dated section below instead of rewriting this file)
 
 ## Acceptance criteria
 <the table above, Evidence column empty>
@@ -104,10 +106,12 @@ None.
 
 ### Pull request description
 
-The canonical status surface, updated at every phase boundary. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename, which is how a later run finds this one and resumes instead of starting over.
+The canonical status surface, updated at every phase boundary. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first line, which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters.
 
 ```markdown
-Picked up from `handoff-featurecard-layout.md`. Closes #123.
+Picked up from `handoff-20261010T1415Z-featurecard-layout.md`. Closes #123.
+
+Mode: afk. Phase: 2 (Implement). Phase 3 attempts: 0 of 3. Phase 4 cycles: 0 of 3.
 
 ## Acceptance criteria
 <table, Evidence column filled>
