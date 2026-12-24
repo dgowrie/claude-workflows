@@ -53,6 +53,8 @@ Known bounds:
   one with later commits blocks as `branch-ahead-of-merged-pr`, and a
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
+* Unpublished commits on the default branch block as `default-branch-ahead`:
+  Phase 1 branches from `origin/<default>` and would leave them out.
 * A repository with no remote blocks as `no-remote`, and one whose `git remote`
   fails as `remote-lookup-failed`; both skip the `gh` lookups, which would only
   fail. `commits_ahead_of_default` counts HEAD's commits beyond
@@ -756,6 +758,20 @@ def collect(cwd, handoff_doc, paths=None):
                           "is no known base to branch from. `git remote set-head "
                           "origin --auto` usually fixes this.",
             })
+        if facts["on_default_branch"] and (facts["commits_ahead_of_default"] or 0) > 0:
+            blockers.append({
+                "code": "default-branch-ahead",
+                "detail": "{} has {} commit(s) not on origin/{}. Branching from "
+                          "origin would leave them out of the run's pull "
+                          "request. If they already landed upstream under other "
+                          "SHAs, reset {} to origin/{}.".format(
+                              facts["current_branch"],
+                              facts["commits_ahead_of_default"],
+                              facts["default_branch"],
+                              facts["current_branch"],
+                              facts["default_branch"],
+                          ),
+            })
         if remote_state is None:
             blockers.append({
                 "code": "remote-lookup-failed",
@@ -842,20 +858,30 @@ def collect(cwd, handoff_doc, paths=None):
                       ),
         })
     branch = facts["current_branch"]
+    # The run's own pull request is never "another" one on its branch.
+    others = [
+        pr for pr in open_prs or []
+        if not existing_pr or pr.get("number") != existing_pr["number"]
+    ]
     current_branch_pr = (
-        find_branch_pr(open_prs, branch)
-        if open_prs and branch and not facts["on_default_branch"]
+        find_branch_pr(others, branch)
+        if others and branch and not facts["on_default_branch"]
         and not facts["detached_head"]
         else None
     )
-    # A resume checks its own branch out in Phase 1 and leaves this one, so what
-    # the current branch carries is not what the run would push onto.
-    if current_branch_pr and existing_pr is None:
+    # The branch Phase 1 pushes to: a resume checks out the run PR's own branch
+    # and leaves the current one, so that is where a second open PR matters.
+    push_branch = existing_pr["headRefName"] if existing_pr else branch
+    push_branch_pr = (
+        current_branch_pr if not existing_pr
+        else find_branch_pr(others, push_branch)
+    )
+    if push_branch_pr:
         blockers.append({
             "code": "branch-has-other-pr",
             "detail": "{} already carries PR #{}, which is not this run's. "
-                      "Keeping the branch would push onto it.".format(
-                          branch, current_branch_pr["number"]
+                      "Pushing to the branch would update it.".format(
+                          push_branch, push_branch_pr["number"]
                       ),
         })
 

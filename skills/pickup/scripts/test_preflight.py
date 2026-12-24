@@ -136,6 +136,22 @@ def make_repo(default_branch="main"):
     return path
 
 
+def make_clone():
+    """A clone of a fresh upstream repo, level with it.
+
+    Two separate `make_repo()` calls only share a seed commit when both run in
+    the same second, so a test counting commits ahead of `origin` would pass or
+    fail on timing. Cloning shares history by construction.
+    """
+    upstream = make_repo()
+    path = Path(tempfile.mkdtemp()) / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", str(upstream), str(path)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return path
+
+
 def add_remote(repo, upstream, origin_head=None):
     """Wire `upstream` in as `origin` and fetch it.
 
@@ -1211,9 +1227,7 @@ class AheadOfDefault(unittest.TestCase):
         return preflight.git_facts(repo)
 
     def test_branch_with_its_own_commits_is_counted(self):
-        upstream = make_repo()
-        repo = make_repo()
-        add_remote(repo, upstream, origin_head="main")
+        repo = make_clone()
         git(repo, "checkout", "-q", "-b", "feat/thing")
         (repo / "mine.txt").write_text("x\n")
         git(repo, "add", "mine.txt")
@@ -1221,15 +1235,50 @@ class AheadOfDefault(unittest.TestCase):
         self.assertEqual(self.facts(repo)["commits_ahead_of_default"], 1)
 
     def test_fresh_branch_is_zero_ahead(self):
-        upstream = make_repo()
-        repo = make_repo()
-        add_remote(repo, upstream, origin_head="main")
+        repo = make_clone()
         git(repo, "checkout", "-q", "-b", "feat/thing")
         self.assertEqual(self.facts(repo)["commits_ahead_of_default"], 0)
 
     def test_unknown_when_the_default_ref_is_absent(self):
         repo = make_repo()
         self.assertIsNone(self.facts(repo)["commits_ahead_of_default"])
+
+
+class DefaultBranchAhead(unittest.TestCase):
+    """Phase 1 branches from `origin/<default>`, so commits sitting unpublished
+    on the default branch would be left out of the run's pull request."""
+
+    def collect(self, repo):
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def clone(self):
+        return make_clone()
+
+    def test_unpublished_commits_on_the_default_branch_block(self):
+        repo = self.clone()
+        (repo / "mine.txt").write_text("x\n")
+        git(repo, "add", "mine.txt")
+        git(repo, "commit", "-q", "-m", "mine")
+        result = self.collect(repo)
+        self.assertIn("default-branch-ahead", [b["code"] for b in result["blockers"]])
+
+    def test_a_default_branch_level_with_origin_does_not_block(self):
+        result = self.collect(self.clone())
+        self.assertNotIn("default-branch-ahead",
+                         [b["code"] for b in result["blockers"]])
+
+    def test_a_feature_branch_ahead_of_the_default_is_not_this_blocker(self):
+        repo = self.clone()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        (repo / "mine.txt").write_text("x\n")
+        git(repo, "add", "mine.txt")
+        git(repo, "commit", "-q", "-m", "mine")
+        result = self.collect(repo)
+        self.assertNotIn("default-branch-ahead",
+                         [b["code"] for b in result["blockers"]])
 
 
 class IndependentBlockers(unittest.TestCase):
@@ -1361,6 +1410,28 @@ class Blockers(unittest.TestCase):
         self.assertEqual(result["blockers"], [])
         self.assertEqual(result["existing_pr"]["number"], 4)
 
+    def test_a_resume_blocks_when_another_pr_shares_the_run_branch(self):
+        """Phase 1 pushes to the run PR's branch. A second open PR with the
+        same head would be updated by that push, and it is not this run's."""
+        repo = make_repo()
+        doc = make_handoff_doc()
+        prs = [make_pr(10, citing(os.path.basename(doc)), head="feat/run"),
+               make_pr(11, "someone else's", head="feat/run")]
+        result = self.collect(repo, doc, prs=prs)
+        self.assertEqual(result["existing_pr"]["number"], 10)
+        self.assertIn("branch-has-other-pr", [b["code"] for b in result["blockers"]])
+
+    def test_a_resume_on_the_run_branch_blocks_for_a_lower_numbered_sharer(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/run")
+        doc = make_handoff_doc()
+        prs = [make_pr(9, "someone else's", head="feat/run"),
+               make_pr(10, citing(os.path.basename(doc)), head="feat/run")]
+        result = self.collect(repo, doc, prs=prs)
+        self.assertEqual(result["existing_pr"]["number"], 10)
+        self.assertEqual(result["current_branch_pr"]["number"], 9)
+        self.assertIn("branch-has-other-pr", [b["code"] for b in result["blockers"]])
+
     def test_several_run_prs_citing_one_handoff_block(self):
         """Two of the viewer's PRs citing one handoff name means either an
         abandoned run or two handoffs sharing a basename. Silently picking one
@@ -1462,6 +1533,12 @@ class Blockers(unittest.TestCase):
         yield "branch-has-other-pr", repo_with(on_feature), doc, {
             "prs": [make_pr(4, head="feat/thing")]
         }
+        yield "default-branch-ahead", repo_with(
+            lambda repo: add_remote(repo, make_repo(), origin_head="main"),
+            lambda repo: (repo / "mine.txt").write_text("x\n"),
+            lambda repo: git(repo, "add", "mine.txt"),
+            lambda repo: git(repo, "commit", "-q", "-m", "mine"),
+        ), doc, {}
         yield "no-remote", repo_with(), doc, {"has_remote": False}
         yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}
         yield "gh-base-repo-unknown", repo_with(), doc, {"base_repo": None}
