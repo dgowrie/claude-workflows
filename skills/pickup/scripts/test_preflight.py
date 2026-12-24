@@ -880,6 +880,33 @@ class FindRunPrs(unittest.TestCase):
         prs = [make_pr(5, citing(self.NAME), login="someone")]
         self.assertEqual(self.numbers(prs), [])
 
+    def test_prose_that_quotes_the_citation_is_not_a_citation(self):
+        """A PR about this very skill can quote a run's citation; adopting it
+        would check it out and push to it."""
+        cite = citing(self.NAME)
+        bodies = (
+            "This is not: " + cite,
+            "> " + cite,
+            "```\n" + cite + "\n```",
+            "## Notes\n" + cite,
+            "Intro line\n" + cite,
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(self.numbers([make_pr(5, body)]), [])
+
+    def test_the_citation_survives_layout_the_run_does_not_control(self):
+        cite = citing(self.NAME)
+        bodies = (
+            cite + " Closes #123.",
+            cite + "\r\n\r\nPhase: 2",
+            "\n\n" + cite,
+            "  " + cite,
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(self.numbers([make_pr(5, body)]), [5])
+
     def test_a_fork_pr_citing_the_handoff_is_never_adopted(self):
         """Fork workflows are out of scope, and resuming one would check out
         and push to a branch outside this repository."""

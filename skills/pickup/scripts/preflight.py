@@ -38,7 +38,8 @@ Known bounds:
   or `master`, then to its current branch; a repo with a remote that resolves
   none of these reports `default-branch-unknown` rather than a guess.
 * Resume detection looks for the exact citation line `/pickup` writes, naming
-  the handoff document's basename, in the viewer's own open PR bodies. More
+  the handoff document's basename, at the start of the first non-blank line of
+  the viewer's own open PR bodies. More
   than one match blocks as `pickup-run-ambiguous` rather than picking one,
   since an abandoned run and two handoffs sharing a basename look the same.
   `/handoff` timestamps its filenames so the second case should not arise.
@@ -649,6 +650,19 @@ def _head_is_within(cwd, merged_head):
     return code == 0
 
 
+def _cites_on_first_line(body, citation):
+    """Whether the first non-blank line of `body` begins with `citation`.
+
+    Anywhere in the body would adopt a pull request that merely quotes or
+    negates the sentence, and the resume would check it out and push to it.
+    Leading blank lines are skipped, since the host may add them.
+    """
+    for line in (body or "").splitlines():
+        if line.strip():
+            return line.lstrip().startswith(citation)
+    return False
+
+
 def find_run_prs(prs, handoff_doc, viewer):
     """The viewer's open PRs citing this handoff document, lowest number first.
 
@@ -662,7 +676,7 @@ def find_run_prs(prs, handoff_doc, viewer):
     citation = RUN_CITATION.format(os.path.basename(handoff_doc))
     matches = [
         pr for pr in prs
-        if citation in (pr.get("body") or "")
+        if _cites_on_first_line(pr.get("body"), citation)
         and (pr.get("author") or {}).get("login") == viewer
         and not pr.get("isCrossRepository")
     ]
