@@ -913,6 +913,14 @@ class FindRunPrs(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.numbers([make_pr(5, body)]), [])
 
+    def test_a_longer_name_sharing_the_prefix_is_not_the_citation(self):
+        """The run writes a sentence ending in a period. A line that merely
+        starts with the same words, such as a backup copy's name, is not it."""
+        prefix = "Picked up from `{}`".format(self.NAME)
+        for body in (prefix + "-backup.", prefix + " and more", prefix):
+            with self.subTest(body=body):
+                self.assertEqual(self.numbers([make_pr(5, body)]), [])
+
     def test_the_citation_survives_layout_the_run_does_not_control(self):
         cite = citing(self.NAME)
         bodies = (

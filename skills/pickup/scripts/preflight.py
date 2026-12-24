@@ -106,9 +106,10 @@ DEFAULT_GH_HOST = "github.com"
 # `ssh -G` only reads config, but config can run commands (`Match exec`).
 SSH_TIMEOUT_SECONDS = 5
 
-# The line `/pickup` writes into a PR body, and the only form resume accepts.
+# The sentence `/pickup` writes to start a PR body, period included, and the only
+# form resume accepts.
 # A bare substring test let `old-handoff.md` claim a run cited as `handoff.md`.
-RUN_CITATION = "Picked up from `{}`"
+RUN_CITATION = "Picked up from `{}`."
 
 CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 
