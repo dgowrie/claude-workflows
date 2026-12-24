@@ -505,7 +505,8 @@ def _github_host(cwd):
 
 
 def gh_auth_state(cwd):
-    """One of "ok", "timeout", or "unauthenticated".
+    """One of "ok", "timeout", or "unauthenticated" ("skipped" is reported by
+    `collect` when there is no directory to check from).
 
     A hung network call and a missing credential need different remedies, so
     reporting both as unauthenticated sends the reader after the wrong problem.
@@ -649,7 +650,8 @@ def find_run_prs(prs, handoff_doc, viewer):
     Keyed on the citation rather than on the branch name, so a run resumes even
     when the branch was renamed between sessions. Only the viewer's own PRs
     qualify: the mandate forbids touching anyone else's, and a colleague's PR
-    citing the same filename is not this run. All matches are returned so the
+    citing the same filename is not this run. A fork's PR is excluded too, as
+    fork workflows are out of scope. All matches are returned so the
     caller can refuse to guess between them.
     """
     citation = RUN_CITATION.format(os.path.basename(handoff_doc))
@@ -657,6 +659,7 @@ def find_run_prs(prs, handoff_doc, viewer):
         pr for pr in prs
         if citation in (pr.get("body") or "")
         and (pr.get("author") or {}).get("login") == viewer
+        and not pr.get("isCrossRepository")
     ]
     return sorted(matches, key=lambda pr: pr.get("number", 0))
 
@@ -677,9 +680,12 @@ def find_branch_pr(prs, branch):
 def collect(cwd, handoff_doc, paths=None):
     facts = git_facts(cwd)
     blockers = []
-    remote_present = has_remote(cwd) if facts["repo_root"] else True
+    cwd_readable = bool(_probe(Path.is_dir, Path(cwd)))
+    # Outside a repository there is no remote to ask about, and the `gh` lookups
+    # that need one would only fail and be blamed for it.
+    remote_present = has_remote(cwd) if facts["repo_root"] else False
 
-    if not _probe(Path.is_dir, Path(cwd)):
+    if not cwd_readable:
         # An unreachable directory fails the same git call as a real directory
         # outside any repo, so the causes have to be told apart here.
         blockers.append({
@@ -752,9 +758,13 @@ def collect(cwd, handoff_doc, paths=None):
             "detail": "Cannot read handoff document at {}.".format(handoff_doc),
         })
 
-    auth_state = gh_auth_state(cwd)
+    # With no directory to run in every `gh` call fails the same way, so a
+    # working login would read as unauthenticated.
+    auth_state = gh_auth_state(cwd) if cwd_readable else "skipped"
     authenticated = auth_state == "ok"
-    if auth_state == "timeout":
+    if auth_state == "skipped":
+        pass
+    elif auth_state == "timeout":
         blockers.append({
             "code": "gh-timeout",
             "detail": "`gh auth status` did not respond within {} seconds; "

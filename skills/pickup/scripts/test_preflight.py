@@ -877,6 +877,12 @@ class FindRunPrs(unittest.TestCase):
         prs = [make_pr(5, citing(self.NAME), login="someone")]
         self.assertEqual(self.numbers(prs), [])
 
+    def test_a_fork_pr_citing_the_handoff_is_never_adopted(self):
+        """Fork workflows are out of scope, and resuming one would check out
+        and push to a branch outside this repository."""
+        prs = [make_pr(5, citing(self.NAME), fork=True)]
+        self.assertEqual(self.numbers(prs), [])
+
     def test_every_match_is_returned_in_number_order(self):
         prs = [make_pr(9, citing(self.NAME)), make_pr(3, citing(self.NAME))]
         self.assertEqual(self.numbers(prs), [3, 9])
@@ -1237,6 +1243,27 @@ class Blockers(unittest.TestCase):
         codes = [b["code"] for b in result["blockers"]]
         self.assertIn("cwd-unreadable", codes)
         self.assertNotIn("not-a-git-repo", codes)
+
+    def test_missing_cwd_does_not_also_blame_gh(self):
+        """With no directory to run in, every `gh` call fails the same way, so a
+        working login would read as unauthenticated. The cause is reported
+        once and the check is skipped."""
+        missing = Path(tempfile.mkdtemp()) / "gone"
+        with mock.patch.object(preflight, "gh_auth_state") as auth, \
+             mock.patch.object(preflight, "gh_open_prs") as lookup:
+            result = preflight.collect(missing, make_handoff_doc())
+        auth.assert_not_called()
+        lookup.assert_not_called()
+        self.assertEqual(result["gh_auth_state"], "skipped")
+        self.assertEqual([b["code"] for b in result["blockers"]], ["cwd-unreadable"])
+
+    def test_non_repo_does_not_also_fail_the_pr_lookup(self):
+        outside = Path(tempfile.mkdtemp())
+        with mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_open_prs") as lookup:
+            result = preflight.collect(outside, make_handoff_doc())
+        lookup.assert_not_called()
+        self.assertEqual([b["code"] for b in result["blockers"]], ["not-a-git-repo"])
 
     @SKIP_AS_ROOT
     def test_handoff_doc_behind_a_locked_directory_is_unreadable(self):
