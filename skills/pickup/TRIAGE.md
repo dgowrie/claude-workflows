@@ -106,7 +106,7 @@ None.
 
 ### Pull request description
 
-The canonical status surface, updated at every phase boundary. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first line, which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters.
+The canonical status surface, updated at every phase boundary and, for the cap counters, whenever one changes. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first line, which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters.
 
 ```markdown
 Picked up from `handoff-20261010T1415Z-featurecard-layout.md`. Closes #123.
