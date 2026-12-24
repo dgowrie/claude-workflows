@@ -55,7 +55,7 @@ Three individually cheap forks in one component means the run would be designing
 
 Triage recommends `afk` or `hitl` and never `semi`. Density measures how ambiguous the handoff document is, while `semi` expresses how much oversight the human wants at phase boundaries; that is a preference brought to the run rather than a property readable from the document.
 
-A `semi` run is still graded by the same table, using the strictness order in [`SKILL.md`](SKILL.md) (`afk` < `semi` < `hitl`): a `semi` run whose triage scores `hitl` halts as a mode mismatch, and one that scores `afk` proceeds.
+A `semi` run is still graded by the same table, using the strictness order in [`SKILL.md`](SKILL.md) (`afk` < `semi` < `hitl`): a `semi` run whose triage scores `hitl` halts as a mode mismatch, and one that scores `afk` clears the gate. Clearing the gate is not proceeding: `semi` then follows its own row in the mode table and stops for review at triage and at each phase boundary, however the triage scored.
 
 When the recommended mode is stricter than the requested mode, the run halts with a mode mismatch and names the forks that caused it. `--force` proceeds anyway. The asymmetry is the point: a blocker means the run cannot know something, while a mismatch means the human probably wants to be present. Only the second is the human's to overrule.
 
