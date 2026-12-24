@@ -38,6 +38,7 @@ REAL_RUN = preflight.run
 REAL_GH_BRANCH_PRS = getattr(preflight, "gh_branch_prs", None)
 REAL_GH_BASE_REPO = getattr(preflight, "gh_base_repo", None)
 REAL_HAS_REMOTE = getattr(preflight, "has_remote", None)
+REAL_ORIGIN_SLUG = getattr(preflight, "_origin_slug", None)
 
 _isolated_environment = None
 _default_gh_lookups = []
@@ -72,8 +73,10 @@ def setUpModule():
     _default_gh_lookups = [
         mock.patch.object(preflight, "gh_branch_prs", return_value=[],
                           create=True),
-        mock.patch.object(preflight, "gh_base_repo", return_value=None,
+        # A resolved, matching pair, since an unresolved side now blocks.
+        mock.patch.object(preflight, "gh_base_repo", return_value="me/fork",
                           create=True),
+        mock.patch.object(preflight, "_origin_slug", return_value="me/fork"),
         # Most fixtures are remote-less repos standing in for a working clone.
         mock.patch.object(preflight, "has_remote", return_value=True,
                           create=True),
@@ -1079,7 +1082,8 @@ class BaseRepo(unittest.TestCase):
         with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
              mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
              mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
-             mock.patch.object(preflight, "gh_base_repo", return_value=base):
+             mock.patch.object(preflight, "gh_base_repo", return_value=base), \
+             mock.patch.object(preflight, "_origin_slug", REAL_ORIGIN_SLUG):
             return preflight.collect(repo, make_handoff_doc())
 
     def test_matching_repository_does_not_block(self):
@@ -1097,10 +1101,20 @@ class BaseRepo(unittest.TestCase):
         self.assertIn("gh-base-repo-mismatch",
                       [b["code"] for b in result["blockers"]])
 
-    def test_unresolved_target_is_not_a_mismatch(self):
+    def test_unresolved_gh_target_blocks(self):
+        """"Could not verify where the pull request will open" is not the same
+        as "no mismatch", and the run's pull request is outward-facing."""
         result = self.collect(None, "git@github.com:me/fork.git")
-        self.assertNotIn("gh-base-repo-mismatch",
-                         [b["code"] for b in result["blockers"]])
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("gh-base-repo-unknown", codes)
+        self.assertNotIn("gh-base-repo-mismatch", codes)
+
+    def test_unparsable_origin_blocks(self):
+        """A local-path origin parses to nothing, and `gh` is by construction
+        not targeting it, so the check would otherwise be skipped silently."""
+        result = self.collect("me/fork", "../elsewhere")
+        self.assertIn("gh-base-repo-unknown",
+                      [b["code"] for b in result["blockers"]])
 
     def test_lookup_runs_gh_repo_view(self):
         captured = {}
@@ -1127,6 +1141,27 @@ class NoRemote(unittest.TestCase):
              mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
             result = preflight.collect(repo, make_handoff_doc())
         self.assertIn("no-remote", [b["code"] for b in result["blockers"]])
+
+    def test_a_failed_remote_lookup_blocks_instead_of_assuming_a_remote(self):
+        repo = make_repo()
+        real_run = preflight.run
+
+        def fake_run(args, cwd, timeout=None):
+            if args == ["git", "remote"]:
+                return 128, ""
+            return real_run(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake_run):
+            self.assertIsNone(REAL_HAS_REMOTE(repo))
+            with mock.patch.object(preflight, "has_remote", REAL_HAS_REMOTE), \
+                 mock.patch.object(preflight, "gh_open_prs") as lookup, \
+                 mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+                 mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+                result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("remote-lookup-failed", codes)
+        self.assertNotIn("no-remote", codes)
+        lookup.assert_not_called()
 
     def test_a_repo_with_a_remote_does_not_block(self):
         upstream = make_repo()
@@ -1401,6 +1436,8 @@ class Blockers(unittest.TestCase):
             "prs": [make_pr(4, head="feat/thing")]
         }
         yield "no-remote", repo_with(), doc, {"has_remote": False}
+        yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}
+        yield "gh-base-repo-unknown", repo_with(), doc, {"base_repo": None}
         yield "branch-ahead-of-merged-pr", repo_with(on_feature), doc, {
             "branch_prs": [{"number": 6, "state": "MERGED",
                             "isCrossRepository": False,
@@ -1433,7 +1470,7 @@ class Blockers(unittest.TestCase):
                  mock.patch.object(preflight, "gh_branch_prs",
                                    return_value=options.get("branch_prs", [])), \
                  mock.patch.object(preflight, "gh_base_repo",
-                                   return_value=options.get("base_repo")), \
+                                   return_value=options.get("base_repo", "me/fork")), \
                  mock.patch.object(preflight, "has_remote",
                                    return_value=options.get("has_remote", True)):
                 result = preflight.collect(cwd, doc)

@@ -52,13 +52,15 @@ Known bounds:
   one with later commits blocks as `branch-ahead-of-merged-pr`, and a
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
-* A repository with no remote blocks as `no-remote` and skips the `gh` lookups,
-  which would only fail. `commits_ahead_of_default` counts HEAD's commits beyond
+* A repository with no remote blocks as `no-remote`, and one whose `git remote`
+  fails as `remote-lookup-failed`; both skip the `gh` lookups, which would only
+  fail. `commits_ahead_of_default` counts HEAD's commits beyond
   `origin/<default>`, or is null when that ref is absent.
 * `gh`'s target repository is compared with the one `origin` names, and a
-  difference blocks as `gh-base-repo-mismatch`. Skipped when either side cannot
-  be resolved. A repository renamed since the remote was added also differs,
-  since `gh` reports the current name.
+  difference blocks as `gh-base-repo-mismatch`. A side that cannot be resolved
+  blocks as `gh-base-repo-unknown`, since a pull request that opens on an
+  unverified repository is outward-facing. A repository renamed since the
+  remote was added also differs, since `gh` reports the current name.
 * Only the `gh` calls carry a deadline. `git status` may legitimately run long
   on a large repo with a cold cache, and timing it out would convert a benign
   state into a blocker.
@@ -172,10 +174,13 @@ def _current_branch(cwd):
 
 
 def has_remote(cwd):
-    """Whether the repository has any remote. Unknown counts as having one, so a
-    failed `git remote` does not add a blocker of its own."""
+    """Whether the repository has any remote: True, False, or None when the
+    lookup failed. Unknown is not "has one": a broken config reads as a usable
+    remote otherwise, and the run proceeds without knowing it can push."""
     code, remotes = run(["git", "remote"], cwd)
-    return code != 0 or bool(remotes.strip())
+    if code != 0:
+        return None
+    return bool(remotes.strip())
 
 
 def _commits_ahead_of_default(cwd, default):
@@ -683,7 +688,8 @@ def collect(cwd, handoff_doc, paths=None):
     cwd_readable = bool(_probe(Path.is_dir, Path(cwd)))
     # Outside a repository there is no remote to ask about, and the `gh` lookups
     # that need one would only fail and be blamed for it.
-    remote_present = has_remote(cwd) if facts["repo_root"] else False
+    remote_state = has_remote(cwd) if facts["repo_root"] else False
+    remote_present = remote_state is True
 
     if not cwd_readable:
         # An unreachable directory fails the same git call as a real directory
@@ -736,7 +742,14 @@ def collect(cwd, handoff_doc, paths=None):
                           "is no known base to branch from. `git remote set-head "
                           "origin --auto` usually fixes this.",
             })
-        if not remote_present:
+        if remote_state is None:
+            blockers.append({
+                "code": "remote-lookup-failed",
+                "detail": "`git remote` failed, so whether the run can push its "
+                          "branch is unknown. The repository's config is the "
+                          "usual cause.",
+            })
+        elif not remote_present:
             blockers.append({
                 "code": "no-remote",
                 "detail": "The repository has no remote, so the run cannot push "
@@ -874,7 +887,17 @@ def collect(cwd, handoff_doc, paths=None):
     if authenticated:
         base_repo = gh_base_repo(cwd)
         origin_repo = _origin_slug(cwd)
-        if base_repo and origin_repo and base_repo.lower() != origin_repo.lower():
+        # Skipped when open_prs is None, which already reports the failed lookup.
+        if open_prs is not None and (base_repo is None or origin_repo is None):
+            unresolved = "the repository `gh` targets" if base_repo is None \
+                else "the repository `origin` names"
+            blockers.append({
+                "code": "gh-base-repo-unknown",
+                "detail": "Could not resolve {}, so whether the run's pull "
+                          "request would open on `origin`'s repository is "
+                          "unknown.".format(unresolved),
+            })
+        elif base_repo and origin_repo and base_repo.lower() != origin_repo.lower():
             blockers.append({
                 "code": "gh-base-repo-mismatch",
                 "detail": "`gh` targets {} but origin is {}, so the run's pull "
