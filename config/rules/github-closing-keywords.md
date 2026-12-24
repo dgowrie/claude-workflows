@@ -15,7 +15,7 @@ Context: a PR that replaced a Renovate PR explained, in its description, that Re
 2. **Grep every PR description and commit message before publishing.** A hit is either intended (keep it) or a sentence to reword:
 
    ```sh
-   grep -inE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]*(([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#|GH-|https?://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(issues|pull)/)[0-9]+' <file>
+   grep -inE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(:?[[:space:]]*#|(:[[:space:]]*|[[:space:]]+)([[:alnum:]_.-]+/[[:alnum:]_.-]+#|GH-|https?://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(issues|pull)/))[0-9]+' draft.md
    ```
 
 3. **Editing the text after merge does not undo the close.** If the close was wrong, reopen deliberately (first check what reopening means to any bot that manages the item; Renovate, for one, matches closed PRs by branch name and title), and fix the wording so the record stays accurate.
