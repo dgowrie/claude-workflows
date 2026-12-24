@@ -1367,6 +1367,93 @@ class AheadCountFailure(unittest.TestCase):
                       [b["code"] for b in result["blockers"]])
 
 
+class DefaultBranchProbeFailure(unittest.TestCase):
+    """`symbolic-ref --quiet` exits 1 for a ref that is not symbolic or absent;
+    any other status means the probe broke. Falling through to the `main` and
+    `master` guesses on a broken probe makes an unknown default look resolved."""
+
+    def test_a_broken_origin_head_probe_leaves_the_default_unknown(self):
+        repo = make_clone()
+
+        def failing(args, cwd, timeout=None):
+            if args[:2] == ["git", "symbolic-ref"] and \
+                    preflight.ORIGIN_PREFIX + "HEAD" in args:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=failing):
+            facts = preflight.git_facts(repo)
+        self.assertIsNone(facts["default_branch"])
+
+    def test_an_absent_origin_head_still_falls_back_to_origin_main(self):
+        repo = make_clone()
+        git(repo, "remote", "set-head", "origin", "-d")
+        self.assertEqual(preflight.git_facts(repo)["default_branch"], "main")
+
+
+class AncestryProbeFailure(unittest.TestCase):
+    """A broken `merge-base` or `rev-parse` is not an answer. Reading it as "not
+    an ancestor" tells the human the branch carries unmerged work it may not."""
+
+    def head_within(self, run_override):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        merged_head = head_sha(repo)
+        with mock.patch.object(preflight, "run", side_effect=run_override(repo)):
+            return preflight._head_is_within(repo, merged_head), repo
+
+    def test_a_broken_merge_base_is_unknown(self):
+        def override(repo):
+            def fake(args, cwd, timeout=None):
+                if args[:2] == ["git", "merge-base"]:
+                    return 128, ""
+                return REAL_RUN(args, cwd, timeout)
+            return fake
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        (repo / "later.txt").write_text("x\n")
+        git(repo, "add", "later.txt")
+        git(repo, "commit", "-q", "-m", "later")
+        other = "0" * 40
+        with mock.patch.object(preflight, "run", side_effect=override(repo)):
+            self.assertIsNone(preflight._head_is_within(repo, other))
+
+    def test_a_broken_rev_parse_is_unknown(self):
+        repo = make_repo()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"]:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            self.assertIsNone(preflight._head_is_within(repo, "1" * 40))
+
+    def test_a_real_non_ancestor_is_false(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        merged_head = head_sha(repo)
+        (repo / "later.txt").write_text("x\n")
+        git(repo, "add", "later.txt")
+        git(repo, "commit", "-q", "-m", "later")
+        self.assertFalse(preflight._head_is_within(repo, merged_head))
+
+    def test_an_unknown_answer_blocks_with_its_own_code(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        history = [{"number": 6, "state": "MERGED", "isCrossRepository": False,
+                    "headRefOid": head_sha(repo)}]
+        with mock.patch.object(preflight, "_head_is_within", return_value=None), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=history):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("branch-ancestry-unknown", codes)
+        self.assertNotIn("branch-ahead-of-merged-pr", codes)
+
+
 class IndependentBlockers(unittest.TestCase):
     """A reader fixing the first reported blocker should not then meet a
     second one that was knowable from the start."""
@@ -1631,13 +1718,27 @@ class Blockers(unittest.TestCase):
                 else REAL_RUN(args, cwd, timeout)
             )
         }
+        yield "branch-ancestry-unknown", repo_with(on_feature), doc, {
+            "branch_prs": [{"number": 6, "state": "MERGED",
+                            "isCrossRepository": False,
+                            "headRefOid": "0" * 40}],
+            "run": lambda args, cwd, timeout=None: (
+                (128, "") if args[:2] == ["git", "merge-base"]
+                else REAL_RUN(args, cwd, timeout)
+            ),
+        }
         yield "no-remote", repo_with(), doc, {"has_remote": False}
         yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}
         yield "gh-base-repo-unknown", repo_with(), doc, {"base_repo": None}
-        yield "branch-ahead-of-merged-pr", repo_with(on_feature), doc, {
+        ahead_repo = repo_with(on_feature)
+        merged_head = head_sha(ahead_repo)
+        (ahead_repo / "later.txt").write_text("x\n")
+        git(ahead_repo, "add", "later.txt")
+        git(ahead_repo, "commit", "-q", "-m", "later")
+        yield "branch-ahead-of-merged-pr", ahead_repo, doc, {
             "branch_prs": [{"number": 6, "state": "MERGED",
                             "isCrossRepository": False,
-                            "headRefOid": "0" * 40}]
+                            "headRefOid": merged_head}]
         }
         yield "branch-pr-closed", repo_with(on_feature), doc, {
             "branch_prs": [{"number": 6, "state": "CLOSED",

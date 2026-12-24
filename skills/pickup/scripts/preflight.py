@@ -50,7 +50,8 @@ Known bounds:
 * A feature branch with no open PR is looked up across every PR state. A
   merged one whose head HEAD is, or is an ancestor of, is reported as
   `branch_pr_merged` (a fact: Phase 1 branches fresh from the default branch);
-  one with later commits blocks as `branch-ahead-of-merged-pr`, and a
+  one with later commits blocks as `branch-ahead-of-merged-pr` (or
+  `branch-ancestry-unknown` when git cannot answer), and a
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
 * Unpublished commits on the default branch block as `default-branch-ahead`:
@@ -238,6 +239,11 @@ def _default_branch(cwd, current_branch, unborn):
         # Strip the prefix rather than splitting on "/": a default branch may
         # itself contain one, as in `release/x`.
         return ref[len(ORIGIN_PREFIX):]
+    # `--quiet` exits 1 for a ref that is absent or not symbolic. Any other
+    # status means the probe broke, and the guesses below would make an unknown
+    # default look resolved.
+    if code not in (0, 1):
+        return None
     for candidate in ("main", "master"):
         if _ref_exists(ORIGIN_PREFIX + candidate, cwd):
             return candidate
@@ -685,21 +691,26 @@ def _origin_slug(cwd):
 
 
 def _head_is_within(cwd, merged_head):
-    """Whether HEAD is the merged PR's head or an ancestor of it.
+    """Whether HEAD is the merged PR's head or an ancestor of it: True, False,
+    or None when git could not answer.
 
     Ancestry of the default branch would not do: a squash merge leaves the
-    branch's own commits out of it. An absent oid or a failed lookup reads as
-    "not within", which blocks rather than guessing.
+    branch's own commits out of it. `merge-base --is-ancestor` exits 1 for a
+    real non-ancestor and 128 for an unknown object; reading the second as the
+    first would tell the human the branch carries unmerged work it may not.
+    An absent oid is unknown for the same reason.
     """
     if not merged_head:
-        return False
+        return None
     code, head = run(["git", "rev-parse", "HEAD"], cwd)
     if code != 0 or not head.strip():
-        return False
+        return None
     if head.strip() == merged_head:
         return True
     code, _ = run(["git", "merge-base", "--is-ancestor", "HEAD", merged_head], cwd)
-    return code == 0
+    if code == 0:
+        return True
+    return False if code == 1 else None
 
 
 def _cites_on_first_line(body, citation):
@@ -967,8 +978,18 @@ def collect(cwd, handoff_doc, paths=None):
             ]
             latest = max(same_repo, key=lambda pr: pr.get("number", 0), default=None)
             if latest and latest.get("state") == "MERGED":
-                if _head_is_within(cwd, latest.get("headRefOid")):
+                within = _head_is_within(cwd, latest.get("headRefOid"))
+                if within:
                     branch_pr_merged = latest["number"]
+                elif within is None:
+                    blockers.append({
+                        "code": "branch-ancestry-unknown",
+                        "detail": "Could not tell whether {} carries commits PR "
+                                  "#{} never merged (its head commit may not be "
+                                  "fetched). Fetch it and run again.".format(
+                                      branch, latest["number"]
+                                  ),
+                    })
                 else:
                     blockers.append({
                         "code": "branch-ahead-of-merged-pr",
