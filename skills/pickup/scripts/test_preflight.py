@@ -1341,6 +1341,21 @@ class AheadCountFailure(unittest.TestCase):
         self.assertIsNone(facts["commits_ahead_of_default"])
         self.assertFalse(facts["ahead_count_failed"])
 
+    def test_a_failed_ref_probe_is_flagged_not_read_as_absent(self):
+        """`show-ref --quiet` exits 1 for a ref that is not there; any other
+        failure means the probe itself broke, which says nothing about the ref."""
+        repo = make_clone()
+
+        def failing_show_ref(args, cwd, timeout=None):
+            if args[:2] == ["git", "show-ref"]:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=failing_show_ref):
+            facts = preflight.git_facts(repo)
+        self.assertIsNone(facts["commits_ahead_of_default"])
+        self.assertTrue(facts["ahead_count_failed"])
+
     def test_a_failed_count_on_the_default_branch_blocks(self):
         repo = make_clone()
         with mock.patch.object(preflight, "run", side_effect=self.failing_rev_list), \

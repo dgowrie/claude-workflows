@@ -157,9 +157,20 @@ def _probe(check, path):
         return None
 
 
-def _ref_exists(ref, cwd):
+def _ref_state(ref, cwd):
+    """True when `ref` exists, False when it does not, None when the probe broke.
+
+    `show-ref --verify --quiet` exits 1 for a ref that is not there; any other
+    status means the probe itself failed, which says nothing about the ref.
+    """
     code, _ = run(["git", "show-ref", "--verify", "--quiet", ref], cwd)
-    return code == 0
+    if code == 0:
+        return True
+    return False if code == 1 else None
+
+
+def _ref_exists(ref, cwd):
+    return _ref_state(ref, cwd) is True
 
 
 def _current_branch(cwd):
@@ -195,7 +206,12 @@ def _commits_ahead_of_default(cwd, default):
     absent ref is something Phase 1's fetch can settle, while a failed count on
     a ref that exists would otherwise read as nothing to carry forward.
     """
-    if not default or not _ref_exists(ORIGIN_PREFIX + default, cwd):
+    if not default:
+        return None, False
+    state = _ref_state(ORIGIN_PREFIX + default, cwd)
+    if state is None:
+        return None, True
+    if not state:
         return None, False
     code, out = run(
         ["git", "rev-list", "--count", "{}{}..HEAD".format(ORIGIN_PREFIX, default)],
