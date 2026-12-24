@@ -54,13 +54,14 @@ Known bounds:
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
 * Unpublished commits on the default branch block as `default-branch-ahead`:
-  Phase 1 branches from `origin/<default>` and would leave them out.
+  Phase 1 branches from `origin/<default>` and would leave them out. A count
+  that cannot be read blocks as `default-branch-ahead-unknown`.
 * A repository with no remote blocks as `no-remote`, and one whose `git remote`
   fails as `remote-lookup-failed`; both skip the `gh` lookups, which would only
   fail. `commits_ahead_of_default` counts HEAD's commits beyond
   `origin/<default>`, or is null when that ref is absent.
-* `gh`'s target repository is compared with the one `origin` names, and a
-  difference blocks as `gh-base-repo-mismatch`. A side that cannot be resolved
+* `gh`'s target repository is compared with the one `origin` names, host
+  included, and a difference blocks as `gh-base-repo-mismatch`. A side that cannot be resolved
   blocks as `gh-base-repo-unknown`, since a pull request that opens on an
   unverified repository is outward-facing. A repository renamed since the
   remote was added also differs, since `gh` reports the current name.
@@ -187,16 +188,23 @@ def has_remote(cwd):
 
 
 def _commits_ahead_of_default(cwd, default):
-    """How many commits HEAD has beyond `origin/<default>`, or None when that
-    ref is absent or the count cannot be read."""
+    """`(count, failed)`: how many commits HEAD has beyond `origin/<default>`.
+
+    The count is None when the ref is absent (`failed` False) or when the ref is
+    there and the count could not be read (`failed` True). The two differ: an
+    absent ref is something Phase 1's fetch can settle, while a failed count on
+    a ref that exists would otherwise read as nothing to carry forward.
+    """
     if not default or not _ref_exists(ORIGIN_PREFIX + default, cwd):
-        return None
+        return None, False
     code, out = run(
         ["git", "rev-list", "--count", "{}{}..HEAD".format(ORIGIN_PREFIX, default)],
         cwd,
     )
     count = out.strip()
-    return int(count) if code == 0 and count.isdigit() else None
+    if code == 0 and count.isdigit():
+        return int(count), False
+    return None, True
 
 
 def _default_branch(cwd, current_branch, unborn):
@@ -308,6 +316,7 @@ def git_facts(cwd):
             "unborn_branch": False,
             "operation_in_progress": None,
             "commits_ahead_of_default": None,
+            "ahead_count_failed": False,
             "dirty_paths": [],
         }
 
@@ -335,6 +344,9 @@ def git_facts(cwd):
     unborn = verify_code != 0
     detached = branch is None and not unborn
     default = _default_branch(cwd, branch, unborn)
+    ahead, ahead_failed = (
+        (None, False) if unborn else _commits_ahead_of_default(cwd, default)
+    )
 
     return {
         "repo_root": root,
@@ -346,9 +358,8 @@ def git_facts(cwd):
         "detached_head": detached,
         "unborn_branch": unborn,
         "operation_in_progress": _operation_in_progress(cwd),
-        "commits_ahead_of_default": (
-            None if unborn else _commits_ahead_of_default(cwd, default)
-        ),
+        "commits_ahead_of_default": ahead,
+        "ahead_count_failed": ahead_failed,
         "dirty_paths": dirty,
     }
 
@@ -599,19 +610,19 @@ def gh_branch_prs(cwd, branch):
 
 
 def gh_base_repo(cwd):
-    """`owner/name` of the repository `gh` will open pull requests on, or None.
+    """`host/owner/name` of the repository `gh` will open pull requests on, or
+    None.
 
     `gh` picks its own target: a remote named `upstream` or `github` outranks
     `origin`, and `gh repo set-default` overrides every remote.
     """
     code, out = run(
-        ["gh", "repo", "view", "--json", "nameWithOwner",
-         "--jq", ".nameWithOwner"],
+        ["gh", "repo", "view", "--json", "url", "--jq", ".url"],
         cwd,
         timeout=GH_TIMEOUT_SECONDS,
     )
-    slug = out.strip()
-    return slug if code == 0 and slug else None
+    url = out.strip()
+    return repo_key(url, cwd) if code == 0 and url else None
 
 
 def repo_slug(url):
@@ -629,9 +640,32 @@ def repo_slug(url):
     return "/".join(parts[-2:]) if len(parts) >= 2 else None
 
 
+def repo_key(url, cwd):
+    """`host/owner/name` for a remote or repository URL, lowercased, or None.
+
+    The host is part of the identity: the same owner and name on another host
+    is a different repository, and a pull request opened there is outward-facing.
+    SSH aliases resolve the way `gh` resolves them.
+    """
+    slug = repo_slug(url)
+    if slug is None:
+        return None
+    url = url.strip()
+    if "://" in url:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        if host and parsed.scheme == "ssh":
+            host = _ssh_hostname(host, cwd)
+    else:
+        host = url.split(":", 1)[0].rsplit("@", 1)[-1]
+        host = _ssh_hostname(host, cwd) if host else None
+    return "{}/{}".format(host, slug).lower() if host else None
+
+
 def _origin_slug(cwd):
+    """`repo_key` of `origin`, or None."""
     code, url = run(["git", "remote", "get-url", "origin"], cwd)
-    return repo_slug(url) if code == 0 else None
+    return repo_key(url, cwd) if code == 0 else None
 
 
 def _head_is_within(cwd, merged_head):
@@ -758,7 +792,17 @@ def collect(cwd, handoff_doc, paths=None):
                           "is no known base to branch from. `git remote set-head "
                           "origin --auto` usually fixes this.",
             })
-        if facts["on_default_branch"] and (facts["commits_ahead_of_default"] or 0) > 0:
+        if facts["on_default_branch"] and facts["ahead_count_failed"]:
+            blockers.append({
+                "code": "default-branch-ahead-unknown",
+                "detail": "Could not count the commits {} has beyond origin/{}, "
+                          "so whether branching from origin would leave "
+                          "unpublished commits out is unknown.".format(
+                              facts["current_branch"], facts["default_branch"]
+                          ),
+            })
+        elif facts["on_default_branch"] \
+                and (facts["commits_ahead_of_default"] or 0) > 0:
             blockers.append({
                 "code": "default-branch-ahead",
                 "detail": "{} has {} commit(s) not on origin/{}. Branching from "

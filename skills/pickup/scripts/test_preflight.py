@@ -74,9 +74,11 @@ def setUpModule():
         mock.patch.object(preflight, "gh_branch_prs", return_value=[],
                           create=True),
         # A resolved, matching pair, since an unresolved side now blocks.
-        mock.patch.object(preflight, "gh_base_repo", return_value="me/fork",
+        mock.patch.object(preflight, "gh_base_repo",
+                          return_value="github.com/me/fork",
                           create=True),
-        mock.patch.object(preflight, "_origin_slug", return_value="me/fork"),
+        mock.patch.object(preflight, "_origin_slug",
+                          return_value="github.com/me/fork"),
         # Most fixtures are remote-less repos standing in for a working clone.
         mock.patch.object(preflight, "has_remote", return_value=True,
                           create=True),
@@ -971,6 +973,34 @@ class RepoSlug(unittest.TestCase):
                 self.assertIsNone(preflight.repo_slug(url))
 
 
+class RepoKey(unittest.TestCase):
+    """The host belongs in the comparison: the same owner and name on another
+    host is a different repository, and the pull request is outward-facing."""
+
+    def key(self, url):
+        with mock.patch.object(preflight, "_ssh_hostname",
+                               side_effect=lambda host, cwd: host):
+            return preflight.repo_key(url, ".")
+
+    def test_forms_reduce_to_host_owner_and_name(self):
+        for url in (
+            "https://github.com/Owner/name.git",
+            "git@github.com:owner/name.git",
+            "ssh://git@github.com/owner/name",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.key(url), "github.com/owner/name")
+
+    def test_another_host_is_a_different_key(self):
+        self.assertEqual(self.key("https://ghe.example.com/owner/name"),
+                         "ghe.example.com/owner/name")
+
+    def test_unparsable_url_is_none(self):
+        for url in ("", "name", "/local/path-only"):
+            with self.subTest(url=url):
+                self.assertIsNone(self.key(url))
+
+
 class BranchHistory(unittest.TestCase):
     """A feature branch whose pull request already merged or closed is not
     the live branch Phase 1 assumes: "keep it" would stack new work on commits
@@ -1126,21 +1156,28 @@ class BaseRepo(unittest.TestCase):
              mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
              mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
              mock.patch.object(preflight, "gh_base_repo", return_value=base), \
-             mock.patch.object(preflight, "_origin_slug", REAL_ORIGIN_SLUG):
+             mock.patch.object(preflight, "_origin_slug", REAL_ORIGIN_SLUG), \
+             mock.patch.object(preflight, "_ssh_hostname",
+                               side_effect=lambda host, cwd: host):
             return preflight.collect(repo, make_handoff_doc())
 
     def test_matching_repository_does_not_block(self):
-        result = self.collect("me/fork", "git@github.com:me/fork.git")
+        result = self.collect("github.com/me/fork", "git@github.com:me/fork.git")
         self.assertNotIn("gh-base-repo-mismatch",
                          [b["code"] for b in result["blockers"]])
 
     def test_comparison_ignores_case(self):
-        result = self.collect("Me/Fork", "https://github.com/me/fork.git")
+        result = self.collect("github.com/Me/Fork", "https://github.com/me/fork.git")
         self.assertNotIn("gh-base-repo-mismatch",
                          [b["code"] for b in result["blockers"]])
 
     def test_a_different_target_blocks(self):
-        result = self.collect("parent/fork", "git@github.com:me/fork.git")
+        result = self.collect("github.com/parent/fork", "git@github.com:me/fork.git")
+        self.assertIn("gh-base-repo-mismatch",
+                      [b["code"] for b in result["blockers"]])
+
+    def test_the_same_slug_on_another_host_blocks(self):
+        result = self.collect("ghe.example.com/me/fork", "git@github.com:me/fork.git")
         self.assertIn("gh-base-repo-mismatch",
                       [b["code"] for b in result["blockers"]])
 
@@ -1155,7 +1192,7 @@ class BaseRepo(unittest.TestCase):
     def test_unparsable_origin_blocks(self):
         """A local-path origin parses to nothing, and `gh` is by construction
         not targeting it, so the check would otherwise be skipped silently."""
-        result = self.collect("me/fork", "../elsewhere")
+        result = self.collect("github.com/me/fork", "../elsewhere")
         self.assertIn("gh-base-repo-unknown",
                       [b["code"] for b in result["blockers"]])
 
@@ -1164,11 +1201,13 @@ class BaseRepo(unittest.TestCase):
 
         def fake_run(args, cwd, timeout=None):
             captured["args"] = args
-            return 0, "me/fork\n"
+            return 0, "https://github.com/me/fork\n"
 
         with mock.patch.object(preflight, "run", side_effect=fake_run):
-            slug = REAL_GH_BASE_REPO(".")
-        self.assertEqual(slug, "me/fork")
+            with mock.patch.object(preflight, "_ssh_hostname",
+                                   side_effect=lambda host, cwd: host):
+                key = REAL_GH_BASE_REPO(".")
+        self.assertEqual(key, "github.com/me/fork")
         self.assertEqual(captured["args"][:3], ["gh", "repo", "view"])
 
 
@@ -1279,6 +1318,38 @@ class DefaultBranchAhead(unittest.TestCase):
         result = self.collect(repo)
         self.assertNotIn("default-branch-ahead",
                          [b["code"] for b in result["blockers"]])
+
+
+class AheadCountFailure(unittest.TestCase):
+    """An unreadable commit count is not zero: reading it as clean would let the
+    run branch from `origin/<default>` and leave unpublished commits behind."""
+
+    def failing_rev_list(self, args, cwd, timeout=None):
+        if args[:2] == ["git", "rev-list"]:
+            return 128, ""
+        return REAL_RUN(args, cwd, timeout)
+
+    def test_a_failed_count_is_flagged_not_zeroed(self):
+        repo = make_clone()
+        with mock.patch.object(preflight, "run", side_effect=self.failing_rev_list):
+            facts = preflight.git_facts(repo)
+        self.assertIsNone(facts["commits_ahead_of_default"])
+        self.assertTrue(facts["ahead_count_failed"])
+
+    def test_an_absent_origin_ref_is_not_a_failure(self):
+        facts = preflight.git_facts(make_repo())
+        self.assertIsNone(facts["commits_ahead_of_default"])
+        self.assertFalse(facts["ahead_count_failed"])
+
+    def test_a_failed_count_on_the_default_branch_blocks(self):
+        repo = make_clone()
+        with mock.patch.object(preflight, "run", side_effect=self.failing_rev_list), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        self.assertIn("default-branch-ahead-unknown",
+                      [b["code"] for b in result["blockers"]])
 
 
 class IndependentBlockers(unittest.TestCase):
@@ -1539,6 +1610,12 @@ class Blockers(unittest.TestCase):
             lambda repo: git(repo, "add", "mine.txt"),
             lambda repo: git(repo, "commit", "-q", "-m", "mine"),
         ), doc, {}
+        yield "default-branch-ahead-unknown", make_clone(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (128, "") if args[:2] == ["git", "rev-list"]
+                else REAL_RUN(args, cwd, timeout)
+            )
+        }
         yield "no-remote", repo_with(), doc, {"has_remote": False}
         yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}
         yield "gh-base-repo-unknown", repo_with(), doc, {"base_repo": None}
@@ -1554,7 +1631,7 @@ class Blockers(unittest.TestCase):
         yield "gh-base-repo-mismatch", repo_with(
             lambda repo: git(repo, "remote", "add", "origin",
                              "git@github.com:me/fork.git")
-        ), doc, {"base_repo": "parent/fork"}
+        ), doc, {"base_repo": "github.com/parent/fork"}
 
     def test_every_blocker_code_is_produced_and_carries_a_detail(self):
         """A blocker without a detail tells the reader that something is wrong
@@ -1574,7 +1651,7 @@ class Blockers(unittest.TestCase):
                  mock.patch.object(preflight, "gh_branch_prs",
                                    return_value=options.get("branch_prs", [])), \
                  mock.patch.object(preflight, "gh_base_repo",
-                                   return_value=options.get("base_repo", "me/fork")), \
+                                   return_value=options.get("base_repo", "github.com/me/fork")), \
                  mock.patch.object(preflight, "has_remote",
                                    return_value=options.get("has_remote", True)):
                 result = preflight.collect(cwd, doc)
