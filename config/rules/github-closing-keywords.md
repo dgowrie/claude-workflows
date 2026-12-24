@@ -5,14 +5,14 @@ Context: a PR that replaced a Renovate PR explained, in its description, that Re
 ## What triggers it
 
 - **Keywords:** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, in any case, with or without a trailing colon, directly before a reference: `#N`, `owner/repo#N`, `GH-N`, or a full issue or PR URL. The docs list only the first two, but GitHub links `GH-N` and issue URLs as closing references too (checked on public PRs, 2026-12).
-- **Where:** a PR description or a commit message. It takes effect when that PR, or the commit, lands on the default branch ([GitHub docs](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)).
+- **Where:** a PR description or a commit message, including the one written at merge time. A squash merge can build that message from the PR title and the branch's commits, so a keyword in a title counts once it lands there. It takes effect when that PR, or the commit, lands on the default branch ([GitHub docs](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)).
 - **Pull requests close too, not only issues.** The docs only spell this out for a keyword pointing at a PR comment, but a plain `closes #N` naming a PR closed that PR on merge (observed 2026-12).
 - **Ordinary prose walks into it:** "and closes #N itself", "which fixes #N", "this resolves #N's flake".
 
 ## Rules
 
 1. **Put a closing keyword directly before a reference only when I want GitHub to close it on merge.** Otherwise put the reference first or use another verb: "#N gets closed by Renovate", "Renovate will shut that PR (#N)", "supersedes #N", "relates to #N".
-2. **Grep every PR description and commit message before publishing.** A hit is either intended (keep it) or a sentence to reword:
+2. **Grep every PR title, PR description and commit message before publishing, and the final merge message before merging.** A hit is either intended (keep it) or a sentence to reword:
 
    ```sh
    grep -inE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(:?[[:space:]]*#|(:[[:space:]]*|[[:space:]]+)([[:alnum:]_.-]+/[[:alnum:]_.-]+#|GH-|https?://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(issues|pull)/))[0-9]+' draft.md
