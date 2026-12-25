@@ -774,6 +774,66 @@ class Codeowners(unittest.TestCase):
         self.assertTrue(result["readable"])
 
 
+class UnknownGitHubHost(unittest.TestCase):
+    """When the host `origin` points at cannot be established, falling back to
+    github.com would check a login on a host the repository may not use."""
+
+    def host_of(self, url):
+        repo = make_repo()
+        if url is not None:
+            git(repo, "remote", "add", "origin", url)
+        with mock.patch.dict(os.environ, {}), \
+             mock.patch.object(preflight, "run", side_effect=lambda a, c, timeout=None:
+                               (255, "") if a[0] == "ssh" else REAL_RUN(a, c, timeout)):
+            os.environ.pop("GH_HOST", None)
+            return preflight._github_host(repo)
+
+    def test_an_unreadable_or_hostless_origin_has_no_host(self):
+        for url in (None, "/srv/git/repo.git", "file:///srv/git/repo.git"):
+            with self.subTest(url=url):
+                self.assertIsNone(self.host_of(url))
+
+    def test_a_readable_origin_still_has_its_host(self):
+        self.assertEqual(self.host_of("https://ghe.example.com/o/r.git"),
+                         "ghe.example.com")
+
+    def test_the_auth_check_makes_no_gh_call_without_a_host(self):
+        repo = make_repo()
+        calls = []
+
+        def fake(args, cwd, timeout=None):
+            calls.append(args)
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.dict(os.environ, {}), \
+             mock.patch.object(preflight, "run", side_effect=fake):
+            os.environ.pop("GH_HOST", None)
+            state = preflight.gh_auth_state(repo)
+            viewer = preflight.gh_viewer(repo)
+        self.assertEqual(state, "unknown-host")
+        self.assertIsNone(viewer)
+        self.assertFalse([c for c in calls if c[0] == "gh"])
+
+    def collect(self, remote_present):
+        repo = make_repo()
+        with mock.patch.object(preflight, "gh_auth_state",
+                               return_value="unknown-host"), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "has_remote",
+                               return_value=remote_present):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def test_it_blocks_by_name_when_there_is_a_remote(self):
+        codes = [b["code"] for b in self.collect(True)["blockers"]]
+        self.assertIn("gh-host-unknown", codes)
+        self.assertNotIn("gh-unauthenticated", codes)
+
+    def test_it_is_not_blamed_when_the_missing_remote_is_the_cause(self):
+        codes = [b["code"] for b in self.collect(False)["blockers"]]
+        self.assertIn("no-remote", codes)
+        self.assertNotIn("gh-host-unknown", codes)
+
+
 class GhAuthState(unittest.TestCase):
     def auth_args(self, repo, environment=None, ssh_config=None):
         """The `gh auth status` argv, with git real and gh and ssh stubbed.
@@ -857,15 +917,12 @@ class GhAuthState(unittest.TestCase):
         args = self.auth_args(repo, {"GH_HOST": "ghe.example.com"})
         self.assertEqual(args[args.index("--hostname") + 1], "ghe.example.com")
 
-    def test_no_remote_defaults_to_github_com(self):
-        repo = make_repo()
-        args = self.auth_args(repo)
-        self.assertEqual(args[args.index("--hostname") + 1], "github.com")
-
     def test_exit_codes_map_to_states(self):
         for code, state in ((0, "ok"), (1, "unauthenticated"),
                             (preflight.TIMEOUT_EXIT, "timeout")):
             with self.subTest(code=code), \
+                 mock.patch.object(preflight, "_github_host",
+                                   return_value="github.com"), \
                  mock.patch.object(preflight, "run", return_value=(code, "")):
                 self.assertEqual(preflight.gh_auth_state("."), state)
 
@@ -1601,7 +1658,9 @@ class SentinelsCannotBeProducedByAChild(unittest.TestCase):
                                         preflight.OUTPUT_UNDECODABLE_EXIT))
 
     def test_a_real_exit_124_from_gh_is_not_a_timeout(self):
-        with mock.patch.object(preflight, "run", return_value=(124, "")):
+        with mock.patch.object(preflight, "_github_host",
+                               return_value="github.com"), \
+             mock.patch.object(preflight, "run", return_value=(124, "")):
             self.assertEqual(preflight.gh_auth_state("."), "unauthenticated")
 
     def test_the_sentinels_are_outside_what_a_process_can_return(self):
@@ -2235,6 +2294,7 @@ class Blockers(unittest.TestCase):
         ), doc, {}
         yield "handoff-doc-unreadable", repo_with(), "/nonexistent/h.md", {}
         yield "gh-timeout", repo_with(), doc, {"authed": "timeout"}
+        yield "gh-host-unknown", repo_with(), doc, {"authed": "unknown-host"}
         yield "gh-unauthenticated", repo_with(), doc, {"authed": "unauthenticated"}
         yield "pr-lookup-truncated", repo_with(), doc, {
             "prs": [make_pr(n) for n in range(preflight.PR_LIST_LIMIT)]

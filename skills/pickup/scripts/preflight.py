@@ -75,6 +75,10 @@ Known bounds:
   but never fetched). Phase 1's fetch and ref probe verify it on the
   default-branch path; a run that starts on a feature branch does not
   re-verify it, so a dangling `origin/HEAD` is a known bound.
+* The host `gh` talks to comes from `GH_HOST` or the `origin` URL; when neither
+  yields one (an unreadable or hostless URL such as a local path) it is unknown,
+  never github.com: the login check reports `unknown-host` and blocks as
+  `gh-host-unknown` when a remote exists.
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
@@ -630,32 +634,34 @@ def _github_host(cwd):
 
     `GH_HOST` wins, as it does for `gh` itself, which then ignores remotes on
     other hosts. Otherwise the `origin` URL's host, through the same SSH alias
-    translation gh applies to `ssh://` and scp-like `user@host:path` remotes;
-    otherwise github.com. Reading an alias verbatim reports a working login as
-    unauthenticated and blocks every run.
+    translation gh applies to `ssh://` and scp-like `user@host:path` remotes.
+    Reading an alias verbatim reports a working login as unauthenticated and
+    blocks every run. None when the URL cannot be read or names no host:
+    guessing github.com would check a login on a host the repository may not
+    use, and the answer would read as established.
     """
     if os.environ.get("GH_HOST"):
         return os.environ["GH_HOST"]
     code, url = run(["git", "remote", "get-url", "origin"], cwd)
     url = url.strip()
     if code != 0 or not url:
-        return DEFAULT_GH_HOST
+        return None
     if "://" in url:
         parsed = urlparse(url)
         if not parsed.hostname:
-            return DEFAULT_GH_HOST
+            return None
         if parsed.scheme == "ssh":
             return _ssh_hostname(parsed.hostname, cwd)
         return parsed.hostname
     if ":" in url:
         host = url.split(":", 1)[0].rsplit("@", 1)[-1]
-        return _ssh_hostname(host, cwd) if host else DEFAULT_GH_HOST
-    return DEFAULT_GH_HOST
+        return _ssh_hostname(host, cwd) if host else None
+    return None
 
 
 def gh_auth_state(cwd):
-    """One of "ok", "timeout", or "unauthenticated" ("skipped" is reported by
-    `collect` when there is no directory to check from).
+    """One of "ok", "timeout", "unauthenticated" or "unknown-host" ("skipped" is
+    reported by `collect` when there is no directory to check from).
 
     A hung network call and a missing credential need different remedies, so
     reporting both as unauthenticated sends the reader after the wrong problem.
@@ -665,8 +671,11 @@ def gh_auth_state(cwd):
     elsewhere would block every run. A `gh` too old to know `--active` exits 1
     here too, which blocks rather than proceeds.
     """
+    host = _github_host(cwd)
+    if host is None:
+        return "unknown-host"
     code, _ = run(
-        ["gh", "auth", "status", "--hostname", _github_host(cwd), "--active"],
+        ["gh", "auth", "status", "--hostname", host, "--active"],
         cwd,
         timeout=GH_TIMEOUT_SECONDS,
     )
@@ -735,8 +744,11 @@ def gh_merged_prs(cwd, handoff_doc, viewer):
 
 def gh_viewer(cwd):
     """The authenticated login on the repo's host, or None when unknown."""
+    host = _github_host(cwd)
+    if host is None:
+        return None
     code, out = run(
-        ["gh", "api", "user", "--hostname", _github_host(cwd), "--jq", ".login"],
+        ["gh", "api", "user", "--hostname", host, "--jq", ".login"],
         cwd,
         timeout=GH_TIMEOUT_SECONDS,
     )
@@ -1072,6 +1084,16 @@ def collect(cwd, handoff_doc, paths=None):
                           GH_TIMEOUT_SECONDS
                       ),
         })
+    elif auth_state == "unknown-host":
+        # With no usable remote that is already reported, and blaming the host
+        # for it would be a second, misleading cause.
+        if remote_present:
+            blockers.append({
+                "code": "gh-host-unknown",
+                "detail": "The host `origin` points at could not be established "
+                          "from its URL, so which host's login to check is "
+                          "unknown.",
+            })
     elif not authenticated:
         blockers.append({
             "code": "gh-unauthenticated",
