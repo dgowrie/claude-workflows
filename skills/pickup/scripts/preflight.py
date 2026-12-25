@@ -660,8 +660,10 @@ def _github_host(cwd):
 
 
 def gh_auth_state(cwd):
-    """One of "ok", "timeout", "unauthenticated" or "unknown-host" ("skipped" is
-    reported by `collect` when there is no directory to check from).
+    """One of "ok", "timeout", "unauthenticated", "unavailable" or "unknown-host"
+    ("skipped" is reported by `collect` when there is no directory to check
+    from). "unavailable" is a `gh` that could not be run or whose answer could
+    not be read, which is not a credential problem.
 
     A hung network call and a missing credential need different remedies, so
     reporting both as unauthenticated sends the reader after the wrong problem.
@@ -681,6 +683,8 @@ def gh_auth_state(cwd):
     )
     if code == TIMEOUT_EXIT:
         return "timeout"
+    if code in (EXEC_FAILED_EXIT, OUTPUT_UNDECODABLE_EXIT):
+        return "unavailable"
     return "ok" if code == 0 else "unauthenticated"
 
 
@@ -1084,6 +1088,13 @@ def collect(cwd, handoff_doc, paths=None):
                           GH_TIMEOUT_SECONDS
                       ),
         })
+    elif auth_state == "unavailable":
+        blockers.append({
+            "code": "gh-unavailable",
+            "detail": "`gh` could not be run, or its answer could not be read, "
+                      "so whether it is authenticated is unknown. Is it "
+                      "installed and on PATH?",
+        })
     elif auth_state == "unknown-host":
         # With no usable remote that is already reported, and blaming the host
         # for it would be a second, misleading cause.
@@ -1097,7 +1108,7 @@ def collect(cwd, handoff_doc, paths=None):
     elif not authenticated:
         blockers.append({
             "code": "gh-unauthenticated",
-            "detail": "`gh` is unavailable or not authenticated; "
+            "detail": "`gh` is not authenticated; "
                       "the run could not open or update a PR.",
         })
 

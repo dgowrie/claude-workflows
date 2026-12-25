@@ -919,7 +919,9 @@ class GhAuthState(unittest.TestCase):
 
     def test_exit_codes_map_to_states(self):
         for code, state in ((0, "ok"), (1, "unauthenticated"),
-                            (preflight.TIMEOUT_EXIT, "timeout")):
+                            (preflight.TIMEOUT_EXIT, "timeout"),
+                            (preflight.EXEC_FAILED_EXIT, "unavailable"),
+                            (preflight.OUTPUT_UNDECODABLE_EXIT, "unavailable")):
             with self.subTest(code=code), \
                  mock.patch.object(preflight, "_github_host",
                                    return_value="github.com"), \
@@ -2295,6 +2297,7 @@ class Blockers(unittest.TestCase):
         yield "handoff-doc-unreadable", repo_with(), "/nonexistent/h.md", {}
         yield "gh-timeout", repo_with(), doc, {"authed": "timeout"}
         yield "gh-host-unknown", repo_with(), doc, {"authed": "unknown-host"}
+        yield "gh-unavailable", repo_with(), doc, {"authed": "unavailable"}
         yield "gh-unauthenticated", repo_with(), doc, {"authed": "unauthenticated"}
         yield "pr-lookup-truncated", repo_with(), doc, {
             "prs": [make_pr(n) for n in range(preflight.PR_LIST_LIMIT)]
