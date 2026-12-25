@@ -125,23 +125,26 @@ from urllib.parse import urlparse
 
 CLEAR, BLOCKED, USAGE_ERROR, CRASHED = 0, 1, 2, 3
 
-# Conventional shell exit status for a timed-out command, reused here so a
-# caller can tell a hang apart from an ordinary failure.
-TIMEOUT_EXIT = 124
+# The statuses `run` invents (a timeout, a command that could not start, output
+# that could not be decoded) are negative, so no child can produce one: a
+# process exits with 0 to 255, or is reported as a negative signal number, and
+# these sit below any signal. A conventional positive value (124 for a timeout,
+# 126 for "cannot execute") would read a child's own exit of that number as the
+# sentinel. They still read as unknown to every caller, being neither 0 nor 1.
+TIMEOUT_EXIT = -124
 # Blockers about the branch a run starts on, which a resume leaves behind.
 RESUME_IRRELEVANT_BLOCKERS = frozenset({
     "detached-head", "default-branch-ahead", "default-branch-ahead-unknown",
 })
 # Returned when a command could not be started at all. Not 1: git itself exits 1
 # for "absent" (`show-ref`, `rev-parse --quiet`) and callers read that as an
-# answer. Not above 128 either, which git uses for its own fatal errors. A real
-# 126 from a child reads as unknown too, which is the safe side.
-EXEC_FAILED_EXIT = 126
+# answer, and not a positive status of any kind, which a child could return.
+EXEC_FAILED_EXIT = -126
 # Returned when a command ran but its output was not valid UTF-8. Distinct from
 # EXEC_FAILED_EXIT, which means it could not start: a path git prints in bytes
 # this script cannot decode is not a missing git. Read as unknown like any
 # other value outside a command's own 0 and 1.
-OUTPUT_UNDECODABLE_EXIT = 125
+OUTPUT_UNDECODABLE_EXIT = -125
 
 # `gh pr list` pages, and a full page means the window may have cut off the
 # run's own PR. Set high enough that saturation signals a pathological repo

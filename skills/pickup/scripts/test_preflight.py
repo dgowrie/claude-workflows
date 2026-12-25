@@ -1583,6 +1583,34 @@ class TemporaryDirectoriesAreRegistered(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class SentinelsCannotBeProducedByAChild(unittest.TestCase):
+    """The statuses `run` invents for a timeout, a command that could not start
+    and undecodable output share one integer space with the child's own exit
+    status. A child that really exits 124, 125 or 126 must not read as one."""
+
+    def test_a_childs_own_status_is_never_a_sentinel(self):
+        for status in (124, 125, 126):
+            with self.subTest(status=status):
+                code, _ = preflight.run(
+                    [sys.executable, "-c", "import sys; sys.exit(%d)" % status],
+                    ".",
+                )
+                self.assertEqual(code, status)
+                self.assertNotIn(code, (preflight.TIMEOUT_EXIT,
+                                        preflight.EXEC_FAILED_EXIT,
+                                        preflight.OUTPUT_UNDECODABLE_EXIT))
+
+    def test_a_real_exit_124_from_gh_is_not_a_timeout(self):
+        with mock.patch.object(preflight, "run", return_value=(124, "")):
+            self.assertEqual(preflight.gh_auth_state("."), "unauthenticated")
+
+    def test_the_sentinels_are_outside_what_a_process_can_return(self):
+        for sentinel in (preflight.TIMEOUT_EXIT, preflight.EXEC_FAILED_EXIT,
+                         preflight.OUTPUT_UNDECODABLE_EXIT):
+            with self.subTest(sentinel=sentinel):
+                self.assertLess(sentinel, -64)
+
+
 class Utf8IsPinned(unittest.TestCase):
     """Decoding with the locale's encoding turns UTF-8 into mojibake without an
     error on a latin-1 host, so a non-ASCII path stops matching its CODEOWNERS
