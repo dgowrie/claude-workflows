@@ -4,8 +4,8 @@ name: tests
 # detector, whose exit codes decide whether a review loop terminates, and the
 # pickup preflight, whose exit code decides whether an unattended run starts at
 # all. Other executable logic in the repo is not covered here: config/hooks/ has
-# its own test script (block-em-dash.test.sh) that nothing runs automatically,
-# and work-next-task/scripts/ralph.sh has no tests.
+# its own *.test.sh scripts that nothing runs automatically, and
+# work-next-task/scripts/ralph.sh has no tests.
 
 on:
   pull_request:
