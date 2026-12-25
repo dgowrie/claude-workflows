@@ -2081,6 +2081,68 @@ class Resume(unittest.TestCase):
         self.assertIsNone(result["existing_pr"])
 
 
+class BaseRepoResolvedBeforePrLookups(unittest.TestCase):
+    """The PR lookups run against whatever repository `gh` targets. When that is
+    not `origin`'s, their answers describe the wrong repository, and they must
+    not reach the facts a later phase acts on or the triage file records."""
+
+    def collect(self, base, branch="feat/x", branch_prs=None, merged=None,
+                open_prs=None):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", branch)
+        with mock.patch.object(preflight, "gh_open_prs",
+                               return_value=open_prs if open_prs is not None else []) as opened, \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_base_repo", return_value=base), \
+             mock.patch.object(preflight, "gh_merged_prs", return_value=merged or []) as merged_lookup, \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=branch_prs or []) as history:
+            result = preflight.collect(repo, make_handoff_doc())
+        return result, (opened, merged_lookup, history)
+
+    def codes(self, result):
+        return [b["code"] for b in result["blockers"]]
+
+    def test_a_mismatch_skips_every_pr_lookup_and_nulls_the_pr_facts(self):
+        parent_pr = make_pr(7, citing("handoff-thing.md"), head="feat/x")
+        result, lookups = self.collect("github.com/parent/fork",
+                                       open_prs=[parent_pr])
+        for lookup in lookups:
+            lookup.assert_not_called()
+        self.assertEqual(self.codes(result), ["gh-base-repo-mismatch"])
+        self.assertIsNone(result["existing_pr"])
+        self.assertIsNone(result["current_branch_pr"])
+        self.assertIsNone(result["branch_pr_merged"])
+
+    def test_an_unknown_base_still_blocks_with_the_lookups_skipped(self):
+        """Skipping the lookups must not leave the unknown base unreported."""
+        result, lookups = self.collect(None)
+        for lookup in lookups:
+            lookup.assert_not_called()
+        self.assertEqual(self.codes(result), ["gh-base-repo-unknown"])
+
+    def test_a_matching_base_runs_the_lookups(self):
+        result, lookups = self.collect("github.com/me/fork")
+        for lookup in lookups:
+            lookup.assert_called()
+        self.assertEqual(result["blockers"], [])
+
+
+class SeveralLookupFailures(unittest.TestCase):
+    def test_each_failed_lookup_is_reported_with_its_own_detail(self):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/x")
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_merged_prs", return_value=None), \
+             mock.patch.object(preflight, "gh_branch_prs", return_value=None):
+            result = preflight.collect(repo, make_handoff_doc())
+        failed = [b for b in result["blockers"] if b["code"] == "pr-lookup-failed"]
+        self.assertEqual(len(failed), 2)
+        self.assertEqual(len({b["detail"] for b in failed}), 2)
+
+
 class FinishedRun(unittest.TestCase):
     """A run whose pull request merged leaves nothing open. Without a lookup of
     merged pull requests a re-run reads as a fresh one and repeats the work."""

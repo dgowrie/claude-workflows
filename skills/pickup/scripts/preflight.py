@@ -61,6 +61,10 @@ Known bounds:
   `merged-pr-lookup-truncated`. A closed-unmerged run PR does not block, since
   starting again after an abandoned run is legitimate. The host's search index
   decides what the first step sees.
+* The repository `gh` targets is resolved before any pull request lookup. A
+  mismatch or an unresolved side blocks and skips the lookups, leaving
+  `existing_pr`, `current_branch_pr` and `branch_pr_merged` null, since their
+  answers would describe another repository.
 * A `codeowners` of null means paths were given but no repository was found to
   read from.
 * The earlier-PR listing for a branch reads `BRANCH_PR_LIST_LIMIT` entries; a
@@ -971,22 +975,51 @@ def collect(cwd, handoff_doc, paths=None):
     # Without a remote `gh` fails every lookup, and the cause is already
     # reported, so the lookups are skipped rather than blamed.
     authenticated = authenticated and remote_present
-    open_prs = gh_open_prs(cwd) if authenticated else None
-    if authenticated and open_prs is not None and len(open_prs) >= PR_LIST_LIMIT:
+    # Resolved before any pull request lookup: those lookups ask whatever
+    # repository `gh` targets, so when that is not `origin`'s (or is unknown)
+    # their answers describe another repository and must not become facts.
+    base_unresolved = False
+    if authenticated:
+        base_repo = gh_base_repo(cwd)
+        origin_repo = _origin_slug(cwd)
+        if base_repo is None or origin_repo is None:
+            base_unresolved = True
+            unresolved = "the repository `gh` targets" if base_repo is None \
+                else "the repository `origin` names"
+            blockers.append({
+                "code": "gh-base-repo-unknown",
+                "detail": "Could not resolve {}, so whether the run's pull "
+                          "request would open on `origin`'s repository is "
+                          "unknown.".format(unresolved),
+            })
+        elif base_repo.lower() != origin_repo.lower():
+            base_unresolved = True
+            blockers.append({
+                "code": "gh-base-repo-mismatch",
+                "detail": "`gh` targets {} but origin is {}, so the run's pull "
+                          "request would open on the wrong repository. Check "
+                          "`gh repo set-default` and any `upstream` remote; a "
+                          "renamed repository shows up the same way.".format(
+                              base_repo, origin_repo
+                          ),
+            })
+    lookups_ok = authenticated and not base_unresolved
+    open_prs = gh_open_prs(cwd) if lookups_ok else None
+    if lookups_ok and open_prs is not None and len(open_prs) >= PR_LIST_LIMIT:
         blockers.append({
             "code": "pr-lookup-truncated",
             "detail": "The open-PR listing filled its {}-entry window, so an "
                       "existing run PR cannot be ruled out.".format(PR_LIST_LIMIT),
         })
-    if authenticated and open_prs is None:
+    if lookups_ok and open_prs is None:
         blockers.append({
             "code": "pr-lookup-failed",
             "detail": "`gh` is authenticated but could not list open pull "
                       "requests, so an existing run PR cannot be ruled out. "
                       "Proceeding would risk opening a duplicate.",
         })
-    viewer = gh_viewer(cwd) if authenticated and open_prs is not None else None
-    if authenticated and open_prs is not None and viewer is None:
+    viewer = gh_viewer(cwd) if lookups_ok and open_prs is not None else None
+    if lookups_ok and open_prs is not None and viewer is None:
         blockers.append({
             "code": "gh-viewer-unknown",
             "detail": "Could not read the authenticated login, so this run's "
@@ -1003,16 +1036,15 @@ def collect(cwd, handoff_doc, paths=None):
                           ", ".join("#{}".format(pr["number"]) for pr in run_prs)
                       ),
         })
-    if authenticated and open_prs is not None and viewer and not run_prs:
+    if lookups_ok and open_prs is not None and viewer and not run_prs:
         merged = gh_merged_prs(cwd, handoff_doc, viewer)
         if merged is None:
-            if not any(b["code"] == "pr-lookup-failed" for b in blockers):
-                blockers.append({
-                    "code": "pr-lookup-failed",
-                    "detail": "`gh` could not list merged pull requests, so "
-                              "whether this handoff document was already "
-                              "picked up and merged is unknown.",
-                })
+            blockers.append({
+                "code": "pr-lookup-failed",
+                "detail": "`gh` could not list merged pull requests, so "
+                          "whether this handoff document was already "
+                          "picked up and merged is unknown.",
+            })
         elif len(merged) >= MERGED_PR_LIST_LIMIT:
             blockers.append({
                 "code": "merged-pr-lookup-truncated",
@@ -1062,17 +1094,16 @@ def collect(cwd, handoff_doc, paths=None):
     on_live_feature_branch = (
         branch and not facts["on_default_branch"] and not facts["detached_head"]
     )
-    if authenticated and open_prs is not None and on_live_feature_branch \
+    if lookups_ok and open_prs is not None and on_live_feature_branch \
             and current_branch_pr is None and existing_pr is None:
         history = gh_branch_prs(cwd, branch)
         if history is None:
-            if not any(b["code"] == "pr-lookup-failed" for b in blockers):
-                blockers.append({
-                    "code": "pr-lookup-failed",
-                    "detail": "`gh` could not list earlier pull requests on {}, "
-                              "so whether the branch was already merged or "
-                              "closed is unknown.".format(branch),
-                })
+            blockers.append({
+                "code": "pr-lookup-failed",
+                "detail": "`gh` could not list earlier pull requests on {}, "
+                          "so whether the branch was already merged or "
+                          "closed is unknown.".format(branch),
+            })
         elif len(history) >= BRANCH_PR_LIST_LIMIT:
             blockers.append({
                 "code": "branch-history-truncated",
@@ -1114,30 +1145,6 @@ def collect(cwd, handoff_doc, paths=None):
                               "merging. Whether to build on abandoned work is "
                               "not the run's call.".format(branch, latest["number"]),
                 })
-
-    if authenticated:
-        base_repo = gh_base_repo(cwd)
-        origin_repo = _origin_slug(cwd)
-        # Skipped when open_prs is None, which already reports the failed lookup.
-        if open_prs is not None and (base_repo is None or origin_repo is None):
-            unresolved = "the repository `gh` targets" if base_repo is None \
-                else "the repository `origin` names"
-            blockers.append({
-                "code": "gh-base-repo-unknown",
-                "detail": "Could not resolve {}, so whether the run's pull "
-                          "request would open on `origin`'s repository is "
-                          "unknown.".format(unresolved),
-            })
-        elif base_repo and origin_repo and base_repo.lower() != origin_repo.lower():
-            blockers.append({
-                "code": "gh-base-repo-mismatch",
-                "detail": "`gh` targets {} but origin is {}, so the run's pull "
-                          "request would open on the wrong repository. Check "
-                          "`gh repo set-default` and any `upstream` remote; a "
-                          "renamed repository shows up the same way.".format(
-                              base_repo, origin_repo
-                          ),
-            })
 
     if not paths:
         owners = {"file": None, "owners": [], "readable": True}
