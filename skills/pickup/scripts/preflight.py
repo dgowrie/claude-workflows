@@ -73,6 +73,8 @@ Known bounds:
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
   and blocks as `git-output-undecodable` when it is the repository probe,
   instead of reading as a git that could not start.
+* `codeowners.checked` is false when no paths were given, so an empty owner
+  list there is "not looked up", not "looked up and nobody owns it".
 * A `codeowners` of null means paths were given but no repository was found to
   read from.
 * The earlier-PR listing for a branch reads `BRANCH_PR_LIST_LIMIT` entries; a
@@ -871,7 +873,10 @@ def find_branch_pr(prs, branch):
 def collect(cwd, handoff_doc, paths=None):
     facts = git_facts(cwd)
     blockers = []
-    cwd_readable = bool(_probe(Path.is_dir, Path(cwd)))
+    # A directory can exist and still not be enterable (no execute bit), which
+    # makes every command started in it fail to start.
+    cwd_readable = bool(_probe(Path.is_dir, Path(cwd))) \
+        and os.access(str(cwd), os.R_OK | os.X_OK)
     # Outside a repository there is no remote to ask about, and the `gh` lookups
     # that need one would only fail and be blamed for it.
     remote_state = has_remote(cwd) if facts["repo_root"] else False
@@ -1222,9 +1227,12 @@ def collect(cwd, handoff_doc, paths=None):
                 })
 
     if not paths:
-        owners = {"file": None, "owners": [], "readable": True}
+        # No paths were asked about, so nothing was looked up: not "checked
+        # and found no owners".
+        owners = {"file": None, "owners": [], "readable": True,
+                  "checked": False}
     elif facts["repo_root"]:
-        owners = codeowners_for(facts["repo_root"], paths)
+        owners = dict(codeowners_for(facts["repo_root"], paths), checked=True)
     else:
         # Paths were asked about and there is no repository to read CODEOWNERS
         # from, so "nobody owns these" would be a silent zero. Null is unknown.

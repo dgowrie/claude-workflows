@@ -1522,6 +1522,32 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertFalse(facts["head_probe_failed"])
 
 
+class UnusableWorkingDirectory(unittest.TestCase):
+    """A directory can exist and still be unusable as a process's working
+    directory. The commands then fail to start, and blaming git or gh for that
+    sends the reader after the wrong cause."""
+
+    @SKIP_AS_ROOT
+    def test_a_directory_that_cannot_be_entered_reports_only_that(self):
+        directory = Path(tempfile.mkdtemp())
+        directory.chmod(0o600)
+        self.addCleanup(directory.chmod, 0o700)
+        with mock.patch.object(preflight, "gh_auth_state",
+                               return_value="unauthenticated") as auth:
+            result = preflight.collect(directory, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("cwd-unreadable", codes)
+        self.assertNotIn("git-unavailable", codes)
+        self.assertNotIn("gh-unauthenticated", codes)
+        auth.assert_not_called()
+
+    def test_an_ordinary_directory_is_usable(self):
+        repo = make_repo()
+        result = preflight.collect(repo, make_handoff_doc())
+        self.assertNotIn("cwd-unreadable",
+                         [b["code"] for b in result["blockers"]])
+
+
 class UndecodableOutput(unittest.TestCase):
     """Output that is not valid UTF-8 is not a command that could not start.
     Reporting it as one sends the reader to check that git is installed."""
@@ -2486,8 +2512,18 @@ class CodeownersUnknownWithoutRepo(unittest.TestCase):
 
     def test_no_paths_with_no_repository_is_still_the_empty_readable_answer(self):
         result = self.collect(Path(tempfile.mkdtemp()), [])
-        self.assertEqual(result["codeowners"],
-                         {"file": None, "owners": [], "readable": True})
+        self.assertEqual(
+            result["codeowners"],
+            {"file": None, "owners": [], "readable": True, "checked": False},
+        )
+
+    def test_a_lookup_that_ran_says_it_was_checked(self):
+        repo = make_repo()
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc(), ["a.md"])
+        self.assertTrue(result["codeowners"]["checked"])
 
 
 class FailureShapesTheOtherTestsMissed(unittest.TestCase):
