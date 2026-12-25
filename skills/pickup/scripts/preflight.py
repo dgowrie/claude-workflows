@@ -65,6 +65,11 @@ Known bounds:
   mismatch or an unresolved side blocks and skips the lookups, leaving
   `existing_pr`, `current_branch_pr` and `branch_pr_merged` null, since their
   answers would describe another repository.
+* `viewer` is the authenticated login (null when unknown, which also blocks),
+  so the procedure compares authors against the same host's answer.
+* A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
+  and blocks as `git-output-undecodable` when it is the repository probe,
+  instead of reading as a git that could not start.
 * A `codeowners` of null means paths were given but no repository was found to
   read from.
 * The earlier-PR listing for a branch reads `BRANCH_PR_LIST_LIMIT` entries; a
@@ -116,6 +121,11 @@ TIMEOUT_EXIT = 124
 # answer. Not above 128 either, which git uses for its own fatal errors. A real
 # 126 from a child reads as unknown too, which is the safe side.
 EXEC_FAILED_EXIT = 126
+# Returned when a command ran but its output was not valid UTF-8. Distinct from
+# EXEC_FAILED_EXIT, which means it could not start: a path git prints in bytes
+# this script cannot decode is not a missing git. Read as unknown like any
+# other value outside a command's own 0 and 1.
+OUTPUT_UNDECODABLE_EXIT = 125
 
 # `gh pr list` pages, and a full page means the window may have cut off the
 # run's own PR. Set high enough that saturation signals a pathological repo
@@ -165,6 +175,8 @@ def run(args, cwd, timeout=None):
         )
     except subprocess.TimeoutExpired:
         return TIMEOUT_EXIT, ""
+    except UnicodeDecodeError:
+        return OUTPUT_UNDECODABLE_EXIT, ""
     except (OSError, ValueError, subprocess.SubprocessError):
         return EXEC_FAILED_EXIT, ""
     return completed.returncode, completed.stdout
@@ -366,10 +378,13 @@ def git_facts(cwd):
     if code != 0 or not root:
         # Git's own failure (128) means this is not a repository. A command
         # that could not start or timed out says nothing about the directory.
+        # No git call passes a deadline today, so a timeout here would come
+        # from a wrapper exiting 124; the mapping is defensive.
         return {
             "repo_root": None,
             "toplevel_failure": {
                 EXEC_FAILED_EXIT: "unavailable", TIMEOUT_EXIT: "timeout",
+                OUTPUT_UNDECODABLE_EXIT: "undecodable",
             }.get(code),
             "current_branch": None,
             "default_branch": None,
@@ -868,6 +883,13 @@ def collect(cwd, handoff_doc, paths=None):
             "detail": "`git` could not be started, so nothing about {} can be "
                       "checked. Is it installed and on PATH?".format(cwd),
         })
+    elif facts["toplevel_failure"] == "undecodable":
+        blockers.append({
+            "code": "git-output-undecodable",
+            "detail": "`git` answered in bytes this script cannot decode as "
+                      "UTF-8, so whether {} is a repository is unknown."
+                      .format(cwd),
+        })
     elif facts["toplevel_failure"] == "timeout":
         blockers.append({
             "code": "git-timeout",
@@ -1198,6 +1220,7 @@ def collect(cwd, handoff_doc, paths=None):
     result.update({
         "handoff_doc": {"path": str(handoff_doc), "readable": doc_readable},
         "gh_auth_state": auth_state,
+        "viewer": viewer,
         "existing_pr": existing_pr,
         "current_branch_pr": current_branch_pr,
         "branch_pr_merged": branch_pr_merged,

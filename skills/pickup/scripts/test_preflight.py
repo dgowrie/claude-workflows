@@ -1522,6 +1522,57 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertFalse(facts["head_probe_failed"])
 
 
+class UndecodableOutput(unittest.TestCase):
+    """Output that is not valid UTF-8 is not a command that could not start.
+    Reporting it as one sends the reader to check that git is installed."""
+
+    def test_run_gives_undecodable_output_its_own_code(self):
+        code, out = preflight.run(
+            [sys.executable, "-c",
+             "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')"],
+            ".",
+        )
+        self.assertEqual(code, preflight.OUTPUT_UNDECODABLE_EXIT)
+        self.assertNotIn(code, (preflight.EXEC_FAILED_EXIT, 0, 1))
+        self.assertEqual(out, "")
+
+    def test_an_undecodable_toplevel_blocks_by_name(self):
+        repo = make_repo()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args:
+                return preflight.OUTPUT_UNDECODABLE_EXIT, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("git-output-undecodable", codes)
+        self.assertNotIn("git-unavailable", codes)
+        self.assertNotIn("not-a-git-repo", codes)
+
+
+class ViewerIsReported(unittest.TestCase):
+    """The procedure compares a closed run's author with the viewer, so the
+    viewer is part of what preflight reports rather than a second lookup that
+    could resolve against another host."""
+
+    def collect(self, viewer):
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=viewer):
+            return preflight.collect(make_repo(), make_handoff_doc())
+
+    def test_the_viewer_is_in_the_result(self):
+        self.assertEqual(self.collect(VIEWER)["viewer"], VIEWER)
+
+    def test_an_unknown_viewer_is_null_and_blocks(self):
+        result = self.collect(None)
+        self.assertIsNone(result["viewer"])
+        self.assertIn("gh-viewer-unknown",
+                      [b["code"] for b in result["blockers"]])
+
+
 class GitUnavailable(unittest.TestCase):
     """A `git` that could not start, or timed out, is not a directory outside a
     repository. Blaming the directory sends the reader after the wrong cause."""
@@ -2020,6 +2071,13 @@ class Blockers(unittest.TestCase):
         yield "git-unavailable", repo_with(), doc, {
             "run": lambda args, cwd, timeout=None: (
                 (preflight.EXEC_FAILED_EXIT, "")
+                if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
+                else REAL_RUN(args, cwd, timeout)
+            )
+        }
+        yield "git-output-undecodable", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (preflight.OUTPUT_UNDECODABLE_EXIT, "")
                 if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
                 else REAL_RUN(args, cwd, timeout)
             )
