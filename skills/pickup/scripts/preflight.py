@@ -68,6 +68,8 @@ Known bounds:
 * A resume drops `detached-head`, `default-branch-ahead` and
   `default-branch-ahead-unknown`, since it checks out the run PR's own branch;
   a failed lookup of that PR keeps them, and the dirty tree still blocks.
+* Every command's output, and the paths read from stdin, are decoded as UTF-8
+  whatever the locale; undecodable stdin is reported as a crash (exit 3).
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
@@ -179,7 +181,9 @@ def run(args, cwd, timeout=None):
             args,
             cwd=str(cwd),
             capture_output=True,
-            text=True,
+            # Pinned: the locale's encoding turns UTF-8 into mojibake without an
+            # error on a latin-1 host, and a non-ASCII path then stops matching.
+            encoding="utf-8",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -1258,6 +1262,17 @@ def collect(cwd, handoff_doc, paths=None):
     return result
 
 
+def _read_paths_from_stdin():
+    """NUL-separated paths from stdin, decoded as UTF-8 whatever the locale.
+
+    Undecodable bytes raise, which `main` reports as a crash rather than
+    matching the wrong paths.
+    """
+    stream = getattr(sys.stdin, "buffer", None)
+    text = stream.read().decode("utf-8") if stream else sys.stdin.read()
+    return [path for path in text.split("\0") if path]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Mechanical preconditions for a /pickup run."
@@ -1281,7 +1296,7 @@ def main(argv=None):
     try:
         paths = args.paths
         if args.paths_from:
-            paths = [path for path in sys.stdin.read().split("\0") if path]
+            paths = _read_paths_from_stdin()
         result = collect(args.cwd, args.handoff_doc, paths)
     except Exception as error:  # noqa: BLE001
         # A traceback leaves the caller parsing an empty stdout. Keep the JSON

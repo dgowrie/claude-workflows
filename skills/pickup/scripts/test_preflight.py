@@ -1570,6 +1570,52 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertFalse(facts["head_probe_failed"])
 
 
+class Utf8IsPinned(unittest.TestCase):
+    """Decoding with the locale's encoding turns UTF-8 into mojibake without an
+    error on a latin-1 host, so a non-ASCII path stops matching its CODEOWNERS
+    rule and the answer is an empty, readable owner list."""
+
+    def test_run_asks_subprocess_for_utf8(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with mock.patch.object(preflight.subprocess, "run",
+                               return_value=completed) as fake:
+            preflight.run(["git", "status"], ".")
+        self.assertEqual(fake.call_args.kwargs.get("encoding"), "utf-8")
+
+    def test_paths_from_stdin_are_decoded_as_utf8_bytes(self):
+        class FakeStdin:
+            buffer = io.BytesIO("caf\u00e9.md\0".encode("utf-8"))
+
+        with mock.patch("sys.stdin", FakeStdin()):
+            paths = preflight._read_paths_from_stdin()
+        self.assertEqual(paths, ["caf\u00e9.md"])
+
+    def test_a_non_ascii_path_finds_its_owner_under_a_latin1_locale(self):
+        env = dict(os.environ, LC_ALL="en_US.ISO8859-1", PYTHONUTF8="0",
+                   PYTHONIOENCODING="")
+        probe = subprocess.run(
+            [sys.executable, "-c",
+             "import locale; print(locale.getpreferredencoding(False))"],
+            env=env, capture_output=True, text=True,
+        )
+        if "utf" in probe.stdout.lower() or probe.returncode != 0:
+            self.skipTest("no latin-1 locale on this host: " + probe.stdout.strip())
+        repo = make_repo()
+        (repo / "CODEOWNERS").write_text("caf\u00e9.md @alice\n", encoding="utf-8")
+        git(repo, "add", "CODEOWNERS")
+        git(repo, "commit", "-q", "-m", "owners")
+        doc = make_handoff_doc()
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--handoff-doc", doc,
+             "--cwd", str(repo), "--paths-from", "-"],
+            input="caf\u00e9.md\0".encode("utf-8"), env=env,
+            capture_output=True,
+        )
+        # Blocked or clear, the JSON is printed; only the owners matter here.
+        owners = json.loads(out.stdout.decode("utf-8"))["codeowners"]["owners"]
+        self.assertEqual(owners, ["@alice"], out.stderr.decode("utf-8", "replace"))
+
+
 class UnusableWorkingDirectory(unittest.TestCase):
     """A directory can exist and still be unusable as a process's working
     directory. The commands then fail to start, and blaming git or gh for that
