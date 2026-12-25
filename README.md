@@ -81,6 +81,9 @@ Changes to a skill file in the repo are immediately live — no copy or sync ste
 - [`/transitive-dep-cve-fixes`](skills/transitive-dep-cve-fixes/SKILL.md) - run the range test before pinning: a lockfile re-resolution beats a `resolutions`/`overrides` pin whenever the parent ranges already admit the fix
 - [`/session-wrapup`](skills/session-wrapup/SKILL.md) - at session end, audit memories for staleness and surface leftover worktrees, stale branches, background processes, and temp files with cleanup commands (no destructive action without confirmation)
 - [`/author-review-guidance`](skills/author-review-guidance/SKILL.md) - post review-guidance comments on your own PRs as a single review submission: walkthrough as review body, inline `:notebook:` comments threaded below for anything a reviewer would predictably ask "why this way?" about
+- [`/handoff`](skills/handoff/SKILL.md) - compact the current session into a handoff document a fresh session can pick up
+- [`/pickup`](skills/pickup/SKILL.md) - the other end of `/handoff`: triage a handoff document, then implement, validate, and drive the review cycle to a reviewed PR. Three modes (`afk`, `semi`, `hitl`); hard-stops on a blocker and halts on a mode mismatch. Ships with `scripts/preflight.py`
+- [`/status-prep`](skills/status-prep/SKILL.md) - build or refresh a private status page for team syncs, 1:1s and planning: shipped, in flight, blocked, top priority, with copyable meeting lines and verification labels on every claim. Scoped by a per-area status profile (repos, deploy and flag sources, goals tracker, channels, meetings; [template](skills/status-prep/profile-template.md)) kept outside the repo, or by a repo or `focus` named at invocation; a corrections branch carries a late fact through every section
 
 ### Rules
 
@@ -99,6 +102,7 @@ Rules in `config/rules/` are symlinked into `~/.claude/rules/`, making them glob
 - [Write New-File Collision](config/rules/write-new-file-collision.md) - verify a path is empty before Write-creating; a missing grep hit is not proof of absence; if it exists, Read then Edit rather than overwrite
 - [Worktree Gotchas](config/rules/worktree-gotchas.md) - worktree-isolation behaviors that look like stale caches or git errors: file tools need the worktree-prefixed absolute path, `main` fast-forwards must run outside the worktree, and `/exit` keeps or removes a worktree by its state but never deletes the remote branch
 - [No Review Artifacts in Shipped Code](config/rules/no-review-artifacts-in-shipped-code.md) - keep review-loop labels (F1/C3), reviewer/process names, planning jargon (piece 2), and plan-table row ids (2a, PR 5, even from a linked issue) out of committed code, comments, test names, and PR/issue bodies; issue/PR numbers (`#1364`) stay legitimate; grep the staged diff before committing
+- [GitHub Closing Keywords](config/rules/github-closing-keywords.md) - "closes/fixes/resolves #N" in a PR description or commit message closes `#N` on merge, pull requests included; use one only when that's the intent, and grep outward text for them before publishing
 
 ### Hooks
 
