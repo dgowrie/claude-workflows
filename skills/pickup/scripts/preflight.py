@@ -79,6 +79,10 @@ Known bounds:
   yields one (an unreadable or hostless URL such as a local path) it is unknown,
   never github.com: the login check reports `unknown-host` and blocks as
   `gh-host-unknown` when a remote exists.
+* Only git's own exit 128 from the repository probe reads as not a
+  repository; any other failure blocks as `git-failed` (or the more specific
+  `git-unavailable`, `git-timeout`, `git-output-undecodable`). Git's "dubious
+  ownership" refusal is also 128 and still reads as not a repository.
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
@@ -423,16 +427,22 @@ def git_facts(cwd):
     code, root = run(["git", "rev-parse", "--show-toplevel"], cwd)
     root = root.strip()
     if code != 0 or not root:
-        # Git's own failure (128) means this is not a repository. A command
-        # that could not start or timed out says nothing about the directory.
-        # No git call passes a deadline today, so a timeout here would come
-        # from a wrapper exiting 124; the mapping is defensive.
+        # Git's own failure (128) is the only status that says this is not a
+        # repository (it also covers git's "dubious ownership" refusal, which
+        # `run` cannot tell apart because it discards stderr). Any other status,
+        # a command that could not start, timed out or was undecodable, a
+        # wrapper's exit, or a signal, says nothing about the directory.
+        # No git call passes a deadline today, so the timeout entry is
+        # defensive.
+        failure = {
+            EXEC_FAILED_EXIT: "unavailable", TIMEOUT_EXIT: "timeout",
+            OUTPUT_UNDECODABLE_EXIT: "undecodable",
+        }.get(code)
+        if failure is None and code not in (0, 128):
+            failure = "failed"
         return {
             "repo_root": None,
-            "toplevel_failure": {
-                EXEC_FAILED_EXIT: "unavailable", TIMEOUT_EXIT: "timeout",
-                OUTPUT_UNDECODABLE_EXIT: "undecodable",
-            }.get(code),
+            "toplevel_failure": failure,
             "current_branch": None,
             "default_branch": None,
             "on_default_branch": False,
@@ -952,6 +962,13 @@ def collect(cwd, handoff_doc, paths=None):
                       "UTF-8, so whether {} is a repository is unknown."
                       .format(cwd),
         })
+    elif facts["toplevel_failure"] == "failed":
+        blockers.append({
+            "code": "git-failed",
+            "detail": "`git rev-parse --show-toplevel` failed in a way that does "
+                      "not say {} is outside a repository, so whether it is "
+                      "one is unknown.".format(cwd),
+        })
     elif facts["toplevel_failure"] == "timeout":
         blockers.append({
             "code": "git-timeout",
@@ -1101,8 +1118,8 @@ def collect(cwd, handoff_doc, paths=None):
         if remote_present:
             blockers.append({
                 "code": "gh-host-unknown",
-                "detail": "The host `origin` points at could not be established "
-                          "from its URL, so which host's login to check is "
+                "detail": "`origin` is missing, could not be read, or its URL "
+                          "names no host, so which host's login to check is "
                           "unknown.",
             })
     elif not authenticated:

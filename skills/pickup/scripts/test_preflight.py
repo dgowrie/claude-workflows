@@ -824,8 +824,10 @@ class UnknownGitHubHost(unittest.TestCase):
             return preflight.collect(repo, make_handoff_doc())
 
     def test_it_blocks_by_name_when_there_is_a_remote(self):
-        codes = [b["code"] for b in self.collect(True)["blockers"]]
-        self.assertIn("gh-host-unknown", codes)
+        blockers = {b["code"]: b for b in self.collect(True)["blockers"]}
+        self.assertIn("gh-host-unknown", blockers)
+        self.assertIn("missing", blockers["gh-host-unknown"]["detail"])
+        codes = list(blockers)
         self.assertNotIn("gh-unauthenticated", codes)
 
     def test_it_is_not_blamed_when_the_missing_remote_is_the_cause(self):
@@ -1823,6 +1825,15 @@ class GitUnavailable(unittest.TestCase):
         self.assertIn("git-timeout", codes)
         self.assertNotIn("not-a-git-repo", codes)
 
+    def test_any_other_failure_is_git_failed_not_a_missing_repository(self):
+        """Only git's own 128 says the directory is not a repository. A wrapper
+        exiting 124, a signal-killed git, or an exit of 1 says nothing about it."""
+        for code in (124, -9, 1, 2):
+            with self.subTest(code=code):
+                codes = self.codes(self.collect_with_toplevel(code))
+                self.assertIn("git-failed", codes)
+                self.assertNotIn("not-a-git-repo", codes)
+
     def test_gits_own_failure_is_still_not_a_repository(self):
         codes = self.codes(self.collect_with_toplevel(128))
         self.assertIn("not-a-git-repo", codes)
@@ -2342,6 +2353,13 @@ class Blockers(unittest.TestCase):
         yield "git-output-undecodable", repo_with(), doc, {
             "run": lambda args, cwd, timeout=None: (
                 (preflight.OUTPUT_UNDECODABLE_EXIT, "")
+                if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
+                else REAL_RUN(args, cwd, timeout)
+            )
+        }
+        yield "git-failed", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (124, "")
                 if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
                 else REAL_RUN(args, cwd, timeout)
             )
