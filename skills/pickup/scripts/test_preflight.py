@@ -1507,6 +1507,23 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         with mock.patch.object(preflight, "run", side_effect=fake):
             self.assertIsNone(preflight.git_facts(repo)["default_branch"])
 
+    def test_an_origin_head_answer_outside_origin_is_unknown_not_a_guess(self):
+        """`origin/HEAD` is the authoritative answer. One that resolves outside
+        `refs/remotes/origin/` is not a branch of this remote, and falling
+        through to a `main` that happens to exist would branch from a base the
+        remote never named."""
+        repo = make_clone()
+        for answer in ("refs/remotes/upstream/main\n", "\n"):
+            def fake(args, cwd, timeout=None, answer=answer):
+                if args[:2] == ["git", "symbolic-ref"] and \
+                        args[-1] == preflight.ORIGIN_PREFIX + "HEAD":
+                    return 0, answer
+                return REAL_RUN(args, cwd, timeout)
+
+            with self.subTest(answer=answer), \
+                 mock.patch.object(preflight, "run", side_effect=fake):
+                self.assertIsNone(preflight.git_facts(repo)["default_branch"])
+
     def test_an_absent_origin_main_still_selects_master(self):
         repo = make_clone()
         git(repo, "remote", "set-head", "origin", "-d")

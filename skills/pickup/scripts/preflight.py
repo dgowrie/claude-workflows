@@ -286,10 +286,16 @@ def _default_branch(cwd, current_branch, unborn):
     """
     code, out = run(["git", "symbolic-ref", "--quiet", ORIGIN_PREFIX + "HEAD"], cwd)
     ref = out.strip()
-    if code == 0 and ref.startswith(ORIGIN_PREFIX):
-        # Strip the prefix rather than splitting on "/": a default branch may
-        # itself contain one, as in `release/x`.
-        return ref[len(ORIGIN_PREFIX):]
+    if code == 0:
+        # A successful answer is authoritative even when it is unusable: one
+        # outside `refs/remotes/origin/` (or empty) names no branch of this
+        # remote, and the guesses below would replace it with a base the remote
+        # never named.
+        if ref.startswith(ORIGIN_PREFIX) and ref != ORIGIN_PREFIX:
+            # Strip the prefix rather than splitting on "/": a default branch
+            # may itself contain one, as in `release/x`.
+            return ref[len(ORIGIN_PREFIX):]
+        return None
     # `--quiet` exits 1 for a ref that is absent or not symbolic. Any other
     # status means the probe broke, and the guesses below would make an unknown
     # default look resolved.
