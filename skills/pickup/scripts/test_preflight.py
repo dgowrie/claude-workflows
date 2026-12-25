@@ -1489,6 +1489,57 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertFalse(facts["head_probe_failed"])
 
 
+class BranchProbeFailure(unittest.TestCase):
+    """`symbolic-ref --quiet` exits 1 only for a detached HEAD. Any other
+    non-zero status means the probe broke, and reading that as "detached" tells
+    the human about a state the repository may not be in."""
+
+    def facts_with_symbolic_ref(self, code):
+        repo = make_clone()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "symbolic-ref"]:
+                return code, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            return preflight.git_facts(repo), repo
+
+    def test_a_probe_that_broke_is_not_a_detached_head(self):
+        for code in (128, preflight.EXEC_FAILED_EXIT, preflight.TIMEOUT_EXIT):
+            with self.subTest(code=code):
+                facts, _ = self.facts_with_symbolic_ref(code)
+                self.assertTrue(facts["branch_probe_failed"])
+                self.assertFalse(facts["detached_head"])
+                self.assertIsNone(facts["current_branch"])
+
+    def test_a_real_detached_head_is_still_detached(self):
+        repo = make_clone()
+        git(repo, "checkout", "-q", "--detach")
+        facts = preflight.git_facts(repo)
+        self.assertTrue(facts["detached_head"])
+        self.assertFalse(facts["branch_probe_failed"])
+
+    def test_a_normal_branch_is_not_a_probe_failure(self):
+        facts = preflight.git_facts(make_clone())
+        self.assertFalse(facts["branch_probe_failed"])
+        self.assertIsNotNone(facts["current_branch"])
+
+    def test_a_failed_branch_probe_blocks_by_name_and_not_as_detached(self):
+        repo = make_clone()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "symbolic-ref"]:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("branch-probe-failed", codes)
+        self.assertNotIn("detached-head", codes)
+
+
 class OperationStateUnknown(unittest.TestCase):
     """A stopped merge or rebase can leave nothing to commit, so a lookup that
     failed must not read as a quiet repository."""
@@ -1898,6 +1949,12 @@ class Blockers(unittest.TestCase):
                 (128, "") if args[:2] == ["git", "merge-base"]
                 else REAL_RUN(args, cwd, timeout)
             ),
+        }
+        yield "branch-probe-failed", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (128, "") if args[:2] == ["git", "symbolic-ref"]
+                else REAL_RUN(args, cwd, timeout)
+            )
         }
         yield "head-probe-failed", repo_with(), doc, {
             "run": lambda args, cwd, timeout=None: (

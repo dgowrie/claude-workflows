@@ -71,7 +71,9 @@ Known bounds:
   full window blocks as `branch-history-truncated`.
 * A command that cannot be started returns `EXEC_FAILED_EXIT`, never 1, so the
   probes that read git's own exit 1 as "absent" (ref, `HEAD`) report unknown
-  instead. A failed `HEAD` probe blocks as `head-probe-failed`, and a failed
+  instead. A failed `symbolic-ref` probe blocks as `branch-probe-failed`
+  rather than reading as a detached HEAD. A failed `HEAD` probe blocks as
+  `head-probe-failed`, and a failed
   `origin/main` probe leaves the default unknown rather than selecting master.
 * Unpublished commits on the default branch block as `default-branch-ahead`:
   Phase 1 branches from `origin/<default>` and would leave them out. A count
@@ -198,7 +200,12 @@ def _ref_state(ref, cwd):
 
 
 def _current_branch(cwd):
-    """The checked-out branch name, or None when HEAD is detached.
+    """`(name, probe_failed)`: the checked-out branch name, or None when HEAD is
+    detached, and whether the probe itself broke.
+
+    `symbolic-ref --quiet` exits 1 only for a detached HEAD, so any other
+    non-zero status, or a name outside `refs/heads/`, is unknown rather than
+    detached.
 
     Read from the full ref rather than `rev-parse --abbrev-ref HEAD`, which
     prints `heads/main` when a tag is also called `main`: that no longer
@@ -208,8 +215,8 @@ def _current_branch(cwd):
     code, out = run(["git", "symbolic-ref", "--quiet", "HEAD"], cwd)
     ref = out.strip()
     if code == 0 and ref.startswith(BRANCH_PREFIX):
-        return ref[len(BRANCH_PREFIX):]
-    return None
+        return ref[len(BRANCH_PREFIX):], False
+    return None, code != 1
 
 
 def has_remote(cwd):
@@ -367,13 +374,14 @@ def git_facts(cwd):
             "detached_head": False,
             "unborn_branch": False,
             "head_probe_failed": False,
+            "branch_probe_failed": False,
             "operation_in_progress": None,
             "commits_ahead_of_default": None,
             "ahead_count_failed": False,
             "dirty_paths": [],
         }
 
-    branch = _current_branch(cwd)
+    branch, branch_probe_failed = _current_branch(cwd)
     # A failed `git status` prints nothing, which is indistinguishable from a
     # clean tree. Keeping the return code is what stops the dirty-tree gate
     # from failing open on an unknown tree state. The explicit flags override
@@ -398,7 +406,7 @@ def git_facts(cwd):
     verify_code, _ = run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd)
     unborn = verify_code == 1
     head_probe_failed = verify_code not in (0, 1)
-    detached = branch is None and not unborn
+    detached = branch is None and not unborn and not branch_probe_failed
     default = _default_branch(cwd, branch, unborn)
     ahead, ahead_failed = (
         (None, False) if unborn else _commits_ahead_of_default(cwd, default)
@@ -414,6 +422,7 @@ def git_facts(cwd):
         "detached_head": detached,
         "unborn_branch": unborn,
         "head_probe_failed": head_probe_failed,
+        "branch_probe_failed": branch_probe_failed,
         "operation_in_progress": _operation_in_progress(cwd),
         "commits_ahead_of_default": ahead,
         "ahead_count_failed": ahead_failed,
@@ -857,6 +866,12 @@ def collect(cwd, handoff_doc, paths=None):
             "code": "head-probe-failed",
             "detail": "`git rev-parse HEAD` failed, so whether the repository "
                       "has a commit to build on is unknown.",
+        })
+    elif facts["branch_probe_failed"]:
+        blockers.append({
+            "code": "branch-probe-failed",
+            "detail": "`git symbolic-ref HEAD` failed, so the current branch, and "
+                      "whether HEAD is detached, is unknown.",
         })
     elif facts["unborn_branch"]:
         blockers.append({
