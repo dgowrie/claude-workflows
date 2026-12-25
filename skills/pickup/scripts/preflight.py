@@ -217,6 +217,22 @@ def _probe(check, path):
         return None
 
 
+def _exists(path):
+    """True or False for a path that can be examined, None when it cannot.
+
+    Stats the path itself rather than calling `Path.exists`, whose treatment of
+    a permission error has differed between Python versions: only "not there"
+    may read as absent.
+    """
+    try:
+        os.stat(str(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
 def _ref_state(ref, cwd):
     """True when `ref` exists, False when it does not, None when the probe broke.
 
@@ -363,7 +379,7 @@ def _operation_in_progress(cwd):
     if code != 0 or len(locations) != len(OPERATION_MARKERS):
         return "unknown"
     for location, (_, name) in zip(locations, OPERATION_MARKERS):
-        present = _probe(Path.exists, Path(cwd) / location)
+        present = _exists(Path(cwd) / location)
         if present is None:
             return "unknown"
         if present:

@@ -1808,7 +1808,36 @@ class OperationStateUnknown(unittest.TestCase):
 
     def test_a_marker_path_that_cannot_be_examined_is_unknown(self):
         repo = make_repo()
-        with mock.patch.object(preflight, "_probe", return_value=None):
+        with mock.patch.object(preflight, "_exists", return_value=None):
+            self.assertEqual(preflight._operation_in_progress(repo), "unknown")
+
+    def test_exists_tells_absent_from_unexaminable(self):
+        """`Path.exists` has changed what it swallows between Python versions,
+        so the probe stats the path itself: only "not there" is False."""
+        present = Path(tempfile.mkdtemp())
+        self.assertIs(preflight._exists(present), True)
+        self.assertIs(preflight._exists(present / "absent"), False)
+
+    @SKIP_AS_ROOT
+    def test_exists_is_unknown_behind_a_locked_directory(self):
+        locked = locked_directory(self)
+        self.assertIsNone(preflight._exists(locked / "marker"))
+
+    @SKIP_AS_ROOT
+    def test_a_marker_behind_a_locked_directory_is_unknown_not_absent(self):
+        repo = make_repo()
+        locked = locked_directory(self)
+        markers = preflight.OPERATION_MARKERS
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "--git-path" in args:
+                return 0, "".join(
+                    str(locked / "marker{}".format(i)) + "\n"
+                    for i in range(len(markers))
+                )
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
             self.assertEqual(preflight._operation_in_progress(repo), "unknown")
 
     def test_unknown_blocks_and_does_not_name_an_operation(self):
