@@ -2169,6 +2169,59 @@ class Blockers(unittest.TestCase):
         self.assertEqual(covered, emitted - {"preflight-crashed"})
 
 
+class ResumeLeavesTheCurrentBranch(unittest.TestCase):
+    """A resume checks out the run PR's own branch, so the state of the branch
+    it starts on says nothing about the run. The dirty tree still matters."""
+
+    def collect(self, setup, prs):
+        repo = make_clone()
+        setup(repo)
+        with mock.patch.object(preflight, "gh_open_prs", return_value=prs), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def codes(self, result):
+        return [b["code"] for b in result["blockers"]]
+
+    def run_pr(self):
+        return [make_pr(11, citing("handoff-thing.md"), head="feat/thing")]
+
+    def detach(self, repo):
+        git(repo, "checkout", "-q", "--detach")
+
+    def commit_on_default(self, repo):
+        (repo / "mine.txt").write_text("x\n")
+        git(repo, "add", "mine.txt")
+        git(repo, "commit", "-q", "-m", "mine")
+
+    def test_a_detached_head_does_not_block_a_resume(self):
+        result = self.collect(self.detach, self.run_pr())
+        self.assertEqual(result["existing_pr"]["number"], 11)
+        self.assertNotIn("detached-head", self.codes(result))
+
+    def test_unpublished_default_commits_do_not_block_a_resume(self):
+        result = self.collect(self.commit_on_default, self.run_pr())
+        self.assertNotIn("default-branch-ahead", self.codes(result))
+
+    def test_the_same_states_still_block_a_fresh_run(self):
+        self.assertIn("detached-head", self.codes(self.collect(self.detach, [])))
+        self.assertIn("default-branch-ahead",
+                      self.codes(self.collect(self.commit_on_default, [])))
+
+    def test_a_dirty_tree_still_blocks_a_resume(self):
+        def dirty(repo):
+            (repo / "stray.txt").write_text("x\n")
+
+        result = self.collect(dirty, self.run_pr())
+        self.assertIn("dirty-tree", self.codes(result))
+
+    def test_an_unknown_run_pr_keeps_the_blockers(self):
+        """With the open-PR lookup failed there is no resume to excuse them."""
+        result = self.collect(self.detach, None)
+        self.assertIn("detached-head", self.codes(result))
+
+
 class Resume(unittest.TestCase):
     def test_existing_pr_is_surfaced(self):
         repo = make_repo()

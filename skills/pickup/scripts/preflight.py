@@ -65,6 +65,9 @@ Known bounds:
   mismatch or an unresolved side blocks and skips the lookups, leaving
   `existing_pr`, `current_branch_pr` and `branch_pr_merged` null, since their
   answers would describe another repository.
+* A resume drops `detached-head`, `default-branch-ahead` and
+  `default-branch-ahead-unknown`, since it checks out the run PR's own branch;
+  a failed lookup of that PR keeps them, and the dirty tree still blocks.
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
@@ -116,6 +119,10 @@ CLEAR, BLOCKED, USAGE_ERROR, CRASHED = 0, 1, 2, 3
 # Conventional shell exit status for a timed-out command, reused here so a
 # caller can tell a hang apart from an ordinary failure.
 TIMEOUT_EXIT = 124
+# Blockers about the branch a run starts on, which a resume leaves behind.
+RESUME_IRRELEVANT_BLOCKERS = frozenset({
+    "detached-head", "default-branch-ahead", "default-branch-ahead-unknown",
+})
 # Returned when a command could not be started at all. Not 1: git itself exits 1
 # for "absent" (`show-ref`, `rev-parse --quiet`) and callers read that as an
 # answer. Not above 128 either, which git uses for its own fatal errors. A real
@@ -1088,6 +1095,13 @@ def collect(cwd, handoff_doc, paths=None):
         })
     run_prs = find_run_prs(open_prs, handoff_doc, viewer) if open_prs and viewer else []
     existing_pr = run_prs[0] if len(run_prs) == 1 else None
+    if existing_pr:
+        # A resume checks out the run PR's own branch, so what the current
+        # branch looks like says nothing about the run. Only filtered once the
+        # run PR is known: a failed lookup keeps them.
+        blockers = [
+            b for b in blockers if b["code"] not in RESUME_IRRELEVANT_BLOCKERS
+        ]
     if len(run_prs) > 1:
         blockers.append({
             "code": "pickup-run-ambiguous",
