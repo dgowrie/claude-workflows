@@ -2103,8 +2103,9 @@ class Cli(unittest.TestCase):
         self.assertTrue(parsed["blockers"])
 
     def test_paths_resolve_owners_end_to_end(self):
-        """The `--paths` route is what Phase 5 uses to name a reviewer, and it
-        is the one place the CODEOWNERS matcher is reached through `collect`."""
+        """The `--paths` route (and `--paths-from -`, which Phase 5 uses) names a
+        reviewer, and it is the one place the CODEOWNERS matcher is reached
+        through `collect`."""
         repo = make_repo()
         (repo / ".github").mkdir()
         (repo / ".github" / "CODEOWNERS").write_text("skills/ @skills-team\n")
