@@ -128,6 +128,8 @@ Mode: afk. Phase: 2 (Implement). Phase 3 attempts: 0 of 3. Phase 4 cycles: 0 of 
 None.
 ```
 
+`Closes #N` appears only when the pull request meets every acceptance criterion of that issue; otherwise write `Part of #N`, and check each body, the title and every commit message for closing keywords before publishing.
+
 An empty section reads `None.` rather than being dropped, so a reader can tell an empty list from a forgotten one.
 
 ### Out-of-scope findings
