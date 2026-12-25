@@ -15,6 +15,8 @@ import io
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,32 @@ _isolated_environment = None
 _default_gh_lookups = []
 
 
+_temp_dirs = []
+
+
+def make_temp_dir():
+    """A temporary directory removed when the module's tests finish.
+
+    `tempfile.mkdtemp` leaves its directory behind, so every run of the suite
+    littered the system temp directory with repositories and scratch folders.
+    """
+    path = tempfile.mkdtemp()
+    _temp_dirs.append(path)
+    return path
+
+
+def _remove_tree(path):
+    def make_writable(function, target, _excinfo):
+        # A test may leave a directory without write or search permission.
+        try:
+            os.chmod(target, stat.S_IRWXU)
+            function(target)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onerror=make_writable)
+
+
 def setUpModule():
     """Hide the developer's git configuration from every git call, including
     the ones preflight itself makes.
@@ -56,7 +84,7 @@ def setUpModule():
     older git too.
     """
     global _isolated_environment
-    empty_home = tempfile.mkdtemp()
+    empty_home = make_temp_dir()
     _isolated_environment = mock.patch.dict(os.environ, {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -94,6 +122,9 @@ def tearDownModule():
     for patcher in _default_gh_lookups:
         patcher.stop()
     _isolated_environment.stop()
+    for path in _temp_dirs:
+        _remove_tree(path)
+    del _temp_dirs[:]
 
 
 VIEWER = "me"
@@ -128,7 +159,7 @@ def make_repo(default_branch="main"):
     `git init -b` would be shorter but only exists from git 2.28; setting HEAD
     directly keeps the fixture working on whatever git the runner ships.
     """
-    path = Path(tempfile.mkdtemp())
+    path = Path(make_temp_dir())
     git(path, "init", "-q")
     subprocess.run(
         ["git", "symbolic-ref", "HEAD", "refs/heads/" + default_branch],
@@ -149,7 +180,7 @@ def make_clone():
     fail on timing. Cloning shares history by construction.
     """
     upstream = make_repo()
-    path = Path(tempfile.mkdtemp()) / "clone"
+    path = Path(make_temp_dir()) / "clone"
     subprocess.run(
         ["git", "clone", "-q", str(upstream), str(path)],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -174,7 +205,7 @@ def add_remote(repo, upstream, origin_head=None):
 
 def make_unborn_repo():
     """An initialised repo with no commit yet, so HEAD points at nothing."""
-    path = Path(tempfile.mkdtemp())
+    path = Path(make_temp_dir())
     git(path, "init", "-q")
     subprocess.run(
         ["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=path, check=True
@@ -189,7 +220,7 @@ def make_handoff_doc(name="handoff-thing.md"):
     fixture has to match: dropping the document inside the repo under test would
     make the tree dirty and trip the very blocker these tests exercise.
     """
-    doc = Path(tempfile.mkdtemp()) / name
+    doc = Path(make_temp_dir()) / name
     doc.write_text("# Handoff\n")
     return str(doc)
 
@@ -206,7 +237,7 @@ def locked_directory(test):
     `Path.is_file` and `is_dir` raise on EACCES rather than returning False, on
     both 3.9 and 3.13, so anything beneath this directory is a crash probe.
     """
-    locked = Path(tempfile.mkdtemp()) / "locked"
+    locked = Path(make_temp_dir()) / "locked"
     locked.mkdir()
     locked.chmod(0o000)
     test.addCleanup(locked.chmod, 0o755)
@@ -234,7 +265,7 @@ class Run(unittest.TestCase):
         )
 
     def test_missing_cwd_maps_to_failure(self):
-        missing = Path(tempfile.mkdtemp()) / "gone"
+        missing = Path(make_temp_dir()) / "gone"
         self.assertEqual(
             preflight.run(["git", "status"], missing),
             (preflight.EXEC_FAILED_EXIT, ""),
@@ -332,7 +363,7 @@ class GitFacts(unittest.TestCase):
         """In a linked worktree `.git` is a file, not a directory, so state
         files have to be located through git rather than under `cwd/.git`."""
         repo = make_repo()
-        linked = Path(tempfile.mkdtemp()) / "linked"
+        linked = Path(make_temp_dir()) / "linked"
         git(repo, "worktree", "add", "-q", "-b", "wt", str(linked))
         git(linked, "checkout", "-q", "-b", "side")
         (linked / "side.txt").write_text("side\n")
@@ -520,7 +551,7 @@ class GitFacts(unittest.TestCase):
         self.assertFalse(facts["unborn_branch"])
 
     def test_non_repo_reports_no_root(self):
-        outside = Path(tempfile.mkdtemp())
+        outside = Path(make_temp_dir())
         facts = preflight.git_facts(outside)
         self.assertIsNone(facts["repo_root"])
 
@@ -1529,7 +1560,7 @@ class UnusableWorkingDirectory(unittest.TestCase):
 
     @SKIP_AS_ROOT
     def test_a_directory_that_cannot_be_entered_reports_only_that(self):
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(make_temp_dir())
         directory.chmod(0o600)
         self.addCleanup(directory.chmod, 0o700)
         with mock.patch.object(preflight, "gh_auth_state",
@@ -1881,7 +1912,7 @@ class Blockers(unittest.TestCase):
         )
 
     def test_non_repo_blocks(self):
-        outside = Path(tempfile.mkdtemp())
+        outside = Path(make_temp_dir())
         result = self.collect(outside, make_handoff_doc())
         self.assertIn("not-a-git-repo", [b["code"] for b in result["blockers"]])
 
@@ -1889,7 +1920,7 @@ class Blockers(unittest.TestCase):
         """An unreachable directory and a real directory outside any repo fail
         the same git call. Reporting both as "not a git repository" sends the
         reader looking for the wrong problem."""
-        missing = Path(tempfile.mkdtemp()) / "gone"
+        missing = Path(make_temp_dir()) / "gone"
         result = self.collect(missing, make_handoff_doc())
         codes = [b["code"] for b in result["blockers"]]
         self.assertIn("cwd-unreadable", codes)
@@ -1899,7 +1930,7 @@ class Blockers(unittest.TestCase):
         """With no directory to run in, every `gh` call fails the same way, so a
         working login would read as unauthenticated. The cause is reported
         once and the check is skipped."""
-        missing = Path(tempfile.mkdtemp()) / "gone"
+        missing = Path(make_temp_dir()) / "gone"
         with mock.patch.object(preflight, "gh_auth_state") as auth, \
              mock.patch.object(preflight, "gh_open_prs") as lookup:
             result = preflight.collect(missing, make_handoff_doc())
@@ -1909,7 +1940,7 @@ class Blockers(unittest.TestCase):
         self.assertEqual([b["code"] for b in result["blockers"]], ["cwd-unreadable"])
 
     def test_non_repo_does_not_also_fail_the_pr_lookup(self):
-        outside = Path(tempfile.mkdtemp())
+        outside = Path(make_temp_dir())
         with mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
              mock.patch.object(preflight, "gh_open_prs") as lookup:
             result = preflight.collect(outside, make_handoff_doc())
@@ -2043,8 +2074,8 @@ class Blockers(unittest.TestCase):
         on_feature = lambda repo: git(repo, "checkout", "-q", "-b", "feat/thing")
         doc = make_handoff_doc()
         upstream = make_repo(default_branch="develop")
-        yield "cwd-unreadable", Path(tempfile.mkdtemp()) / "gone", doc, {}
-        yield "not-a-git-repo", Path(tempfile.mkdtemp()), doc, {}
+        yield "cwd-unreadable", Path(make_temp_dir()) / "gone", doc, {}
+        yield "not-a-git-repo", Path(make_temp_dir()), doc, {}
         yield "git-status-failed", repo_with(), doc, {"run": failing_status}
         yield "unborn-branch", make_unborn_repo(), doc, {}
         yield "detached-head", repo_with(
@@ -2506,12 +2537,12 @@ class CodeownersUnknownWithoutRepo(unittest.TestCase):
             return preflight.collect(directory, make_handoff_doc(), paths)
 
     def test_paths_with_no_repository_report_null(self):
-        result = self.collect(Path(tempfile.mkdtemp()), ["a.md"])
+        result = self.collect(Path(make_temp_dir()), ["a.md"])
         self.assertIn("codeowners", result)
         self.assertIsNone(result["codeowners"])
 
     def test_no_paths_with_no_repository_is_still_the_empty_readable_answer(self):
-        result = self.collect(Path(tempfile.mkdtemp()), [])
+        result = self.collect(Path(make_temp_dir()), [])
         self.assertEqual(
             result["codeowners"],
             {"file": None, "owners": [], "readable": True, "checked": False},
