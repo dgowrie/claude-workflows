@@ -549,6 +549,14 @@ class Codeowners(unittest.TestCase):
         result = preflight.codeowners_for(repo, ["skills/pickup/SKILL.md"])
         self.assertEqual(result["owners"], ["@skills-team"])
 
+    def test_a_negated_pattern_matches_nothing_even_a_file_named_like_it(self):
+        """GitHub does not support negation, so `!foo` is not a pattern for a
+        file literally called `!foo` either."""
+        repo = make_repo()
+        (repo / "CODEOWNERS").write_text("* @default-owner\n!foo @other\n")
+        result = preflight.codeowners_for(repo, ["!foo"])
+        self.assertEqual(result["owners"], ["@default-owner"])
+
     def test_comments_and_blank_lines_ignored(self):
         repo = make_repo()
         (repo / "CODEOWNERS").write_text(
@@ -1062,6 +1070,17 @@ class BranchHistory(unittest.TestCase):
         self.assertEqual(result["branch_pr_merged"], 6)
         self.assertEqual(result["blockers"], [])
 
+    def test_an_open_entry_in_the_history_is_not_the_latest_closed_one(self):
+        """An open pull request on the branch is the open listing's business;
+        reading it as the latest earlier one would report a closed-unmerged
+        branch, or hide the merged one beneath it."""
+        result = self.collect([
+            {"number": 6, "state": "MERGED", "isCrossRepository": False},
+            {"number": 9, "state": "OPEN", "isCrossRepository": False},
+        ])
+        self.assertEqual(result["branch_pr_merged"], 6)
+        self.assertEqual(result["blockers"], [])
+
     def test_closed_unmerged_pr_blocks(self):
         result = self.collect([{"number": 6, "state": "CLOSED",
                                 "isCrossRepository": False}])
@@ -1501,6 +1520,40 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         facts = preflight.git_facts(make_unborn_repo())
         self.assertTrue(facts["unborn_branch"])
         self.assertFalse(facts["head_probe_failed"])
+
+
+class GitUnavailable(unittest.TestCase):
+    """A `git` that could not start, or timed out, is not a directory outside a
+    repository. Blaming the directory sends the reader after the wrong cause."""
+
+    def collect_with_toplevel(self, code):
+        repo = make_repo()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args:
+                return code, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            return preflight.collect(repo, make_handoff_doc())
+
+    def codes(self, result):
+        return [b["code"] for b in result["blockers"]]
+
+    def test_a_git_that_could_not_start_blocks_as_unavailable(self):
+        codes = self.codes(self.collect_with_toplevel(preflight.EXEC_FAILED_EXIT))
+        self.assertIn("git-unavailable", codes)
+        self.assertNotIn("not-a-git-repo", codes)
+
+    def test_a_git_that_timed_out_blocks_as_a_timeout(self):
+        codes = self.codes(self.collect_with_toplevel(preflight.TIMEOUT_EXIT))
+        self.assertIn("git-timeout", codes)
+        self.assertNotIn("not-a-git-repo", codes)
+
+    def test_gits_own_failure_is_still_not_a_repository(self):
+        codes = self.codes(self.collect_with_toplevel(128))
+        self.assertIn("not-a-git-repo", codes)
+        self.assertNotIn("git-unavailable", codes)
 
 
 class BranchProbeFailure(unittest.TestCase):
@@ -1963,6 +2016,20 @@ class Blockers(unittest.TestCase):
                 (128, "") if args[:2] == ["git", "merge-base"]
                 else REAL_RUN(args, cwd, timeout)
             ),
+        }
+        yield "git-unavailable", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (preflight.EXEC_FAILED_EXIT, "")
+                if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
+                else REAL_RUN(args, cwd, timeout)
+            )
+        }
+        yield "git-timeout", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (preflight.TIMEOUT_EXIT, "")
+                if args[:2] == ["git", "rev-parse"] and "--show-toplevel" in args
+                else REAL_RUN(args, cwd, timeout)
+            )
         }
         yield "branch-probe-failed", repo_with(), doc, {
             "run": lambda args, cwd, timeout=None: (

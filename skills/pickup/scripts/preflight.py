@@ -364,8 +364,13 @@ def git_facts(cwd):
     code, root = run(["git", "rev-parse", "--show-toplevel"], cwd)
     root = root.strip()
     if code != 0 or not root:
+        # Git's own failure (128) means this is not a repository. A command
+        # that could not start or timed out says nothing about the directory.
         return {
             "repo_root": None,
+            "toplevel_failure": {
+                EXEC_FAILED_EXIT: "unavailable", TIMEOUT_EXIT: "timeout",
+            }.get(code),
             "current_branch": None,
             "default_branch": None,
             "on_default_branch": False,
@@ -414,6 +419,7 @@ def git_facts(cwd):
 
     return {
         "repo_root": root,
+        "toplevel_failure": None,
         "current_branch": branch,
         "default_branch": default,
         "on_default_branch": bool(default) and branch == default,
@@ -855,6 +861,18 @@ def collect(cwd, handoff_doc, paths=None):
         blockers.append({
             "code": "cwd-unreadable",
             "detail": "{} does not exist or cannot be read.".format(cwd),
+        })
+    elif facts["toplevel_failure"] == "unavailable":
+        blockers.append({
+            "code": "git-unavailable",
+            "detail": "`git` could not be started, so nothing about {} can be "
+                      "checked. Is it installed and on PATH?".format(cwd),
+        })
+    elif facts["toplevel_failure"] == "timeout":
+        blockers.append({
+            "code": "git-timeout",
+            "detail": "`git` did not answer in time, so whether {} is a "
+                      "repository is unknown.".format(cwd),
         })
     elif facts["repo_root"] is None:
         blockers.append({
