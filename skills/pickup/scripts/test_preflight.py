@@ -1705,6 +1705,17 @@ class BranchProbeFailure(unittest.TestCase):
                 self.assertFalse(facts["detached_head"])
                 self.assertIsNone(facts["current_branch"])
 
+    def test_a_symbolic_head_outside_the_branches_is_a_failed_probe(self):
+        """A HEAD that resolves to a tag answers successfully but names no
+        branch. It must not read as detached, which a resume would excuse."""
+        repo = make_clone()
+        git(repo, "tag", "pinned")
+        git(repo, "symbolic-ref", "HEAD", "refs/tags/pinned")
+        facts = preflight.git_facts(repo)
+        self.assertTrue(facts["branch_probe_failed"])
+        self.assertFalse(facts["detached_head"])
+        self.assertIsNone(facts["current_branch"])
+
     def test_a_real_detached_head_is_still_detached(self):
         repo = make_clone()
         git(repo, "checkout", "-q", "--detach")
