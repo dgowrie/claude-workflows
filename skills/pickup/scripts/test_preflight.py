@@ -225,11 +225,17 @@ class Run(unittest.TestCase):
         self.assertEqual((code, out), (preflight.TIMEOUT_EXIT, ""))
 
     def test_missing_executable_maps_to_failure(self):
-        self.assertEqual(preflight.run(["definitely-not-a-command-xyz"], "."), (1, ""))
+        self.assertEqual(
+            preflight.run(["definitely-not-a-command-xyz"], "."),
+            (preflight.EXEC_FAILED_EXIT, ""),
+        )
 
     def test_missing_cwd_maps_to_failure(self):
         missing = Path(tempfile.mkdtemp()) / "gone"
-        self.assertEqual(preflight.run(["git", "status"], missing), (1, ""))
+        self.assertEqual(
+            preflight.run(["git", "status"], missing),
+            (preflight.EXEC_FAILED_EXIT, ""),
+        )
 
 
 def git_unchecked(repo, *args):
@@ -1399,6 +1405,118 @@ class DefaultBranchProbeFailure(unittest.TestCase):
         self.assertEqual(preflight.git_facts(repo)["default_branch"], "main")
 
 
+class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
+    """`run()` failing to start a command used to return 1, which is also what
+    `show-ref` and `rev-parse --quiet` exit with for a plain "absent". Callers
+    that read 1 as "absent" then took a broken probe for an answer."""
+
+    def broken(self, subcommand):
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", subcommand]:
+                return preflight.EXEC_FAILED_EXIT, ""
+            return REAL_RUN(args, cwd, timeout)
+        return fake
+
+    def test_the_failure_code_is_not_a_meaningful_git_status(self):
+        self.assertNotIn(preflight.EXEC_FAILED_EXIT, (0, 1, 128))
+        self.assertNotEqual(preflight.EXEC_FAILED_EXIT, preflight.TIMEOUT_EXIT)
+
+    def test_a_ref_probe_that_could_not_run_is_unknown_not_absent(self):
+        repo = make_clone()
+        with mock.patch.object(preflight, "run", side_effect=self.broken("show-ref")):
+            self.assertIsNone(preflight._ref_state(preflight.ORIGIN_PREFIX + "main", repo))
+
+    def test_a_failed_origin_main_probe_does_not_select_master(self):
+        repo = make_clone()
+        git(repo, "remote", "set-head", "origin", "-d")
+        git(repo, "update-ref", preflight.ORIGIN_PREFIX + "master", "HEAD")
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "show-ref"] and \
+                    preflight.ORIGIN_PREFIX + "main" in args:
+                return preflight.EXEC_FAILED_EXIT, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            self.assertIsNone(preflight.git_facts(repo)["default_branch"])
+
+    def test_an_absent_origin_main_still_selects_master(self):
+        repo = make_clone()
+        git(repo, "remote", "set-head", "origin", "-d")
+        git(repo, "update-ref", "-d", preflight.ORIGIN_PREFIX + "main")
+        git(repo, "update-ref", preflight.ORIGIN_PREFIX + "master", "HEAD")
+        self.assertEqual(preflight.git_facts(repo)["default_branch"], "master")
+
+    def test_a_head_probe_that_could_not_run_is_not_an_unborn_branch(self):
+        repo = make_clone()
+        with mock.patch.object(preflight, "run", side_effect=self.broken("rev-parse")):
+            facts = preflight.git_facts(repo)
+        self.assertFalse(facts["unborn_branch"])
+
+    def test_a_failed_head_probe_blocks_by_name(self):
+        repo = make_clone()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "HEAD" in args \
+                    and "--verify" in args:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            result = preflight.collect(repo, make_handoff_doc())
+        codes = [b["code"] for b in result["blockers"]]
+        self.assertIn("head-probe-failed", codes)
+        self.assertNotIn("unborn-branch", codes)
+
+    def test_a_genuinely_unborn_repo_is_still_unborn(self):
+        facts = preflight.git_facts(make_unborn_repo())
+        self.assertTrue(facts["unborn_branch"])
+        self.assertFalse(facts["head_probe_failed"])
+
+
+class BranchHistorySaturation(unittest.TestCase):
+    """A full page of earlier pull requests may have cut the answer short, and
+    the one that decides the branch's fate can be past the window."""
+
+    def history_codes(self, count):
+        repo = make_repo()
+        git(repo, "checkout", "-q", "-b", "feat/thing")
+        history = [
+            {"number": n, "state": "CLOSED", "isCrossRepository": True}
+            for n in range(1, count + 1)
+        ]
+        with mock.patch.object(preflight, "gh_branch_prs", return_value=history), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, make_handoff_doc())
+        return [b["code"] for b in result["blockers"]]
+
+    def test_a_full_window_blocks(self):
+        self.assertIn(
+            "branch-history-truncated",
+            self.history_codes(preflight.BRANCH_PR_LIST_LIMIT),
+        )
+
+    def test_a_window_with_room_to_spare_does_not(self):
+        self.assertNotIn(
+            "branch-history-truncated",
+            self.history_codes(preflight.BRANCH_PR_LIST_LIMIT - 1),
+        )
+
+    def test_the_listing_asks_for_the_documented_window(self):
+        seen = []
+
+        def fake(args, cwd, timeout=None):
+            seen.append(args)
+            return 0, "[]"
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            REAL_GH_BRANCH_PRS(".", "feat/x")
+        self.assertEqual(len(seen), 1)
+        self.assertIn(str(preflight.BRANCH_PR_LIST_LIMIT), seen[0])
+
+
 class AncestryProbeFailure(unittest.TestCase):
     """A broken `merge-base` or `rev-parse` is not an answer. Reading it as "not
     an ancestor" tells the human the branch carries unmerged work it may not."""
@@ -1734,6 +1852,19 @@ class Blockers(unittest.TestCase):
                 (128, "") if args[:2] == ["git", "merge-base"]
                 else REAL_RUN(args, cwd, timeout)
             ),
+        }
+        yield "head-probe-failed", repo_with(), doc, {
+            "run": lambda args, cwd, timeout=None: (
+                (128, "") if args[:2] == ["git", "rev-parse"]
+                and "--verify" in args and "HEAD" in args
+                else REAL_RUN(args, cwd, timeout)
+            )
+        }
+        yield "branch-history-truncated", repo_with(on_feature), doc, {
+            "branch_prs": [
+                {"number": n, "state": "CLOSED", "isCrossRepository": True}
+                for n in range(preflight.BRANCH_PR_LIST_LIMIT)
+            ]
         }
         yield "no-remote", repo_with(), doc, {"has_remote": False}
         yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}

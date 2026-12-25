@@ -54,6 +54,12 @@ Known bounds:
   `branch-ancestry-unknown` when git cannot answer), and a
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
+* The earlier-PR listing for a branch reads `BRANCH_PR_LIST_LIMIT` entries; a
+  full window blocks as `branch-history-truncated`.
+* A command that cannot be started returns `EXEC_FAILED_EXIT`, never 1, so the
+  probes that read git's own exit 1 as "absent" (ref, `HEAD`) report unknown
+  instead. A failed `HEAD` probe blocks as `head-probe-failed`, and a failed
+  `origin/main` probe leaves the default unknown rather than selecting master.
 * Unpublished commits on the default branch block as `default-branch-ahead`:
   Phase 1 branches from `origin/<default>` and would leave them out. A count
   that cannot be read blocks as `default-branch-ahead-unknown`.
@@ -90,11 +96,16 @@ CLEAR, BLOCKED, USAGE_ERROR, CRASHED = 0, 1, 2, 3
 # Conventional shell exit status for a timed-out command, reused here so a
 # caller can tell a hang apart from an ordinary failure.
 TIMEOUT_EXIT = 124
+# Returned when a command could not be started at all. Not 1: git itself exits 1
+# for "absent" (`show-ref`, `rev-parse --quiet`) and callers read that as an
+# answer. Not 125 or above 128 either, which git and shells use for their own.
+EXEC_FAILED_EXIT = 126
 
 # `gh pr list` pages, and a full page means the window may have cut off the
 # run's own PR. Set high enough that saturation signals a pathological repo
 # rather than an ordinary busy one: a 634-PR repo returns in about 3 seconds.
 PR_LIST_LIMIT = 1000
+BRANCH_PR_LIST_LIMIT = 100
 
 # Only the network-bound `gh` calls get a deadline. `git status` can legitimately
 # take a long time on a large repo with a cold cache, and timing it out would
@@ -138,7 +149,7 @@ def run(args, cwd, timeout=None):
     except subprocess.TimeoutExpired:
         return TIMEOUT_EXIT, ""
     except (OSError, ValueError, subprocess.SubprocessError):
-        return 1, ""
+        return EXEC_FAILED_EXIT, ""
     return completed.returncode, completed.stdout
 
 
@@ -169,10 +180,6 @@ def _ref_state(ref, cwd):
     if code == 0:
         return True
     return False if code == 1 else None
-
-
-def _ref_exists(ref, cwd):
-    return _ref_state(ref, cwd) is True
 
 
 def _current_branch(cwd):
@@ -246,7 +253,11 @@ def _default_branch(cwd, current_branch, unborn):
     if code not in (0, 1):
         return None
     for candidate in ("main", "master"):
-        if _ref_exists(ORIGIN_PREFIX + candidate, cwd):
+        state = _ref_state(ORIGIN_PREFIX + candidate, cwd)
+        if state is None:
+            # A broken `main` probe must not let `master` win by default.
+            return None
+        if state:
             return candidate
     # Local refs only count without a remote. With one, `origin/main` and
     # `origin/master` are already known absent here, so a local name would be
@@ -255,7 +266,10 @@ def _default_branch(cwd, current_branch, unborn):
     if code != 0 or remotes.strip():
         return None
     for candidate in ("main", "master"):
-        if _ref_exists(BRANCH_PREFIX + candidate, cwd):
+        state = _ref_state(BRANCH_PREFIX + candidate, cwd)
+        if state is None:
+            return None
+        if state:
             return candidate
     # An unborn branch has a name but nothing on it, so it is no base to branch
     # from; reporting it as the default would make it trivially "on" default.
@@ -337,6 +351,7 @@ def git_facts(cwd):
             "status_ok": False,
             "detached_head": False,
             "unborn_branch": False,
+            "head_probe_failed": False,
             "operation_in_progress": None,
             "commits_ahead_of_default": None,
             "ahead_count_failed": False,
@@ -363,8 +378,11 @@ def git_facts(cwd):
 
     # `symbolic-ref` fails only when HEAD is detached, leaving no branch name;
     # `rev-parse --verify HEAD` fails only before the first commit.
+    # `--quiet` makes a missing HEAD exit 1; any other non-zero status means the
+    # probe broke, which says nothing about whether a commit exists.
     verify_code, _ = run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd)
-    unborn = verify_code != 0
+    unborn = verify_code == 1
+    head_probe_failed = verify_code not in (0, 1)
     detached = branch is None and not unborn
     default = _default_branch(cwd, branch, unborn)
     ahead, ahead_failed = (
@@ -380,6 +398,7 @@ def git_facts(cwd):
         "status_ok": status_ok,
         "detached_head": detached,
         "unborn_branch": unborn,
+        "head_probe_failed": head_probe_failed,
         "operation_in_progress": _operation_in_progress(cwd),
         "commits_ahead_of_default": ahead,
         "ahead_count_failed": ahead_failed,
@@ -618,7 +637,7 @@ def gh_branch_prs(cwd, branch):
             "--head", branch,
             "--state", "all",
             "--json", "number,state,isCrossRepository,headRefOid",
-            "--limit", "100",
+            "--limit", str(BRANCH_PR_LIST_LIMIT),
         ],
         cwd,
         timeout=GH_TIMEOUT_SECONDS,
@@ -786,6 +805,12 @@ def collect(cwd, handoff_doc, paths=None):
             "code": "git-status-failed",
             "detail": "`git status` failed, so the tree state is unknown. "
                       "A clean-looking empty result cannot be trusted here.",
+        })
+    elif facts["head_probe_failed"]:
+        blockers.append({
+            "code": "head-probe-failed",
+            "detail": "`git rev-parse HEAD` failed, so whether the repository "
+                      "has a commit to build on is unknown.",
         })
     elif facts["unborn_branch"]:
         blockers.append({
@@ -972,6 +997,14 @@ def collect(cwd, handoff_doc, paths=None):
                               "so whether the branch was already merged or "
                               "closed is unknown.".format(branch),
                 })
+        elif len(history) >= BRANCH_PR_LIST_LIMIT:
+            blockers.append({
+                "code": "branch-history-truncated",
+                "detail": "{} has at least {} earlier pull requests, filling the "
+                          "listing window, so the one that decides whether the "
+                          "branch was merged or closed may be out of view."
+                          .format(branch, BRANCH_PR_LIST_LIMIT),
+            })
         else:
             same_repo = [
                 pr for pr in history
