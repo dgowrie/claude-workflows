@@ -70,6 +70,11 @@ Known bounds:
   a failed lookup of that PR keeps them, and the dirty tree still blocks.
 * Every command's output, and the paths read from stdin, are decoded as UTF-8
   whatever the locale; undecodable stdin is reported as a crash (exit 3).
+* `origin/HEAD` is trusted as the default branch's name even when the
+  `origin/<name>` ref it points at is absent (a remote added and `set-head`
+  but never fetched). Phase 1's fetch and ref probe verify it on the
+  default-branch path; a run that starts on a feature branch does not
+  re-verify it, so a dangling `origin/HEAD` is a known bound.
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
