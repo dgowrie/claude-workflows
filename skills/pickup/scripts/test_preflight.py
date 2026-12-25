@@ -923,7 +923,9 @@ class GhAuthState(unittest.TestCase):
         for code, state in ((0, "ok"), (1, "unauthenticated"),
                             (preflight.TIMEOUT_EXIT, "timeout"),
                             (preflight.EXEC_FAILED_EXIT, "unavailable"),
-                            (preflight.OUTPUT_UNDECODABLE_EXIT, "unavailable")):
+                            (preflight.OUTPUT_UNDECODABLE_EXIT, "unavailable"),
+                            (2, "unavailable"), (4, "unavailable"),
+                            (-9, "unavailable"), (-15, "unavailable")):
             with self.subTest(code=code), \
                  mock.patch.object(preflight, "_github_host",
                                    return_value="github.com"), \
@@ -1661,11 +1663,13 @@ class SentinelsCannotBeProducedByAChild(unittest.TestCase):
                                         preflight.EXEC_FAILED_EXIT,
                                         preflight.OUTPUT_UNDECODABLE_EXIT))
 
-    def test_a_real_exit_124_from_gh_is_not_a_timeout(self):
+    def test_a_real_exit_124_from_gh_is_neither_a_timeout_nor_a_bad_login(self):
+        """Only gh's own exit 1 says it is not logged in; any other status says
+        nothing about credentials."""
         with mock.patch.object(preflight, "_github_host",
                                return_value="github.com"), \
              mock.patch.object(preflight, "run", return_value=(124, "")):
-            self.assertEqual(preflight.gh_auth_state("."), "unauthenticated")
+            self.assertEqual(preflight.gh_auth_state("."), "unavailable")
 
     def test_the_sentinels_are_outside_what_a_process_can_return(self):
         for sentinel in (preflight.TIMEOUT_EXIT, preflight.EXEC_FAILED_EXIT,

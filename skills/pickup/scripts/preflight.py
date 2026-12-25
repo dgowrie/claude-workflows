@@ -672,8 +672,9 @@ def _github_host(cwd):
 def gh_auth_state(cwd):
     """One of "ok", "timeout", "unauthenticated", "unavailable" or "unknown-host"
     ("skipped" is reported by `collect` when there is no directory to check
-    from). "unavailable" is a `gh` that could not be run or whose answer could
-    not be read, which is not a credential problem.
+    from). "unavailable" is any status other than gh's own 0 and 1: a `gh` that
+    could not be run, was killed, or whose answer could not be read, which is
+    not a credential problem.
 
     A hung network call and a missing credential need different remedies, so
     reporting both as unauthenticated sends the reader after the wrong problem.
@@ -693,9 +694,12 @@ def gh_auth_state(cwd):
     )
     if code == TIMEOUT_EXIT:
         return "timeout"
-    if code in (EXEC_FAILED_EXIT, OUTPUT_UNDECODABLE_EXIT):
-        return "unavailable"
-    return "ok" if code == 0 else "unauthenticated"
+    if code == 0:
+        return "ok"
+    # `gh auth status` exits 1 for a missing login. Any other status (a signal,
+    # a wrapper's exit, a command that could not start, undecodable output)
+    # says nothing about credentials, so it is not reported as one.
+    return "unauthenticated" if code == 1 else "unavailable"
 
 
 def gh_open_prs(cwd):
@@ -1108,7 +1112,7 @@ def collect(cwd, handoff_doc, paths=None):
     elif auth_state == "unavailable":
         blockers.append({
             "code": "gh-unavailable",
-            "detail": "`gh` could not be run, or its answer could not be read, "
+            "detail": "`gh` could not be run, ended abnormally, or its answer could not be read, "
                       "so whether it is authenticated is unknown. Is it "
                       "installed and on PATH?",
         })
