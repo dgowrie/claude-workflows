@@ -109,7 +109,7 @@ None.
 The canonical status surface, updated at every phase boundary and, for the cap counters, whenever one changes. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first non-blank line (the only place preflight looks), which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters. The edit that hands over to Phase 5 also records `reviewed head: <sha>`, the head the last review cycle covered, which the done condition makes the current head. Every `Phase:` write other than `Phase: done` carries the latest `cycle N complete` marker forward. A finished review cycle is marked on that line (`Mode: afk. Phase: 4 (Review cycle), cycle 2 complete. Phase 3 attempts: 1 of 3. Phase 4 cycles: 2 of 3.`), and the marker counts only when its number is the counter's, so a resume can tell a finished cycle from one a dead session never completed. The final update sets `Phase: done`, which a later run reads as finished and leaves alone. `Where` names a file and a symbol or unique snippet, or `-` for a decision no line of the diff shows; line numbers drift under later fixes, so Phase 5 resolves each anchor on the final head.
 
 ```markdown
-Picked up from `handoff-20261010T1415Z-featurecard-layout.md`. Closes #123.
+Picked up from `handoff-20261010T1415Z-featurecard-layout.md`. Part of #123.
 
 Mode: afk. Phase: 2 (Implement). Phase 3 attempts: 0 of 3. Phase 4 cycles: 0 of 3.
 
@@ -128,7 +128,7 @@ Mode: afk. Phase: 2 (Implement). Phase 3 attempts: 0 of 3. Phase 4 cycles: 0 of 
 None.
 ```
 
-`Closes #N` appears only when the pull request meets every acceptance criterion of that issue; otherwise write `Part of #N`, and check each body, the title and every commit message for closing keywords before publishing.
+The template starts with `Part of #123`; Phase 5 swaps it for `Closes #123` only when every criterion of that issue has tier-1 or tier-2 evidence and none is listed under Unverified, and swaps it back when one does not qualify. Check each body, the title and every commit message for closing keywords before publishing.
 
 An empty section reads `None.` rather than being dropped, so a reader can tell an empty list from a forgotten one.
 
