@@ -31,7 +31,7 @@ Decide, record, and continue. Build the reversible way: when options differ in c
 
 Typical: internal naming, file placement, whether to extract a helper, test structure and granularity, and anything where the options converge on identical user-visible behavior.
 
-Each judgment call earns two records: a row in the Decisions Log, and a `:notebook:` inline comment on the pull request at the line where the decision is visible in the diff. The inline comment is what turns an abstract fork into something reviewable against real code.
+Each judgment call earns a row in the Decisions Log, and, when it has a line in the diff, a `:notebook:` inline comment on the pull request at that line, posted in Phase 5 as one review on the final head. The inline comment is what turns an abstract fork into something reviewable against real code.
 
 ### The reversibility split
 
