@@ -82,7 +82,8 @@ Known bounds:
 * Only git's own exit 128 from the repository probe reads as not a
   repository; any other failure blocks as `git-failed` (or the more specific
   `git-unavailable`, `git-timeout`, `git-output-undecodable`). Git's "dubious
-  ownership" refusal is also 128 and still reads as not a repository.
+  ownership" refusal and a broken config line are also 128 and still read as
+  not a repository.
 * `viewer` is the authenticated login (null when unknown, which also blocks),
   so the procedure compares authors against the same host's answer.
 * A command whose output is not valid UTF-8 returns `OUTPUT_UNDECODABLE_EXIT`
@@ -108,10 +109,10 @@ Known bounds:
   fail. `commits_ahead_of_default` counts HEAD's commits beyond
   `origin/<default>`, or is null when that ref is absent.
 * `gh`'s target repository is compared with the one `origin` names, host
-  included, and a difference blocks as `gh-base-repo-mismatch`. A side that cannot be resolved
-  blocks as `gh-base-repo-unknown`, since a pull request that opens on an
-  unverified repository is outward-facing. A repository renamed since the
-  remote was added also differs, since `gh` reports the current name.
+  included, and a difference blocks as `gh-base-repo-mismatch`. A side that
+  cannot be resolved blocks as `gh-base-repo-unknown`, since a pull request
+  that opens on an unverified repository is outward-facing. A repository
+  renamed since the remote was added also differs, since `gh` reports the current name.
 * Only the `gh` calls carry a deadline. `git status` may legitimately run long
   on a large repo with a cold cache, and timing it out would convert a benign
   state into a blocker.
@@ -428,17 +429,20 @@ def git_facts(cwd):
     root = root.strip()
     if code != 0 or not root:
         # Git's own failure (128) is the only status that says this is not a
-        # repository (it also covers git's "dubious ownership" refusal, which
-        # `run` cannot tell apart because it discards stderr). Any other status,
-        # a command that could not start, timed out or was undecodable, a
-        # wrapper's exit, or a signal, says nothing about the directory.
+        # repository (it also covers git's "dubious ownership" refusal and a
+        # broken config line, which `run` cannot tell apart because it discards
+        # stderr). Any other status, a command that could not start, timed out
+        # or was undecodable, a wrapper's exit, or a signal, says nothing about
+        # the directory.
         # No git call passes a deadline today, so the timeout entry is
         # defensive.
         failure = {
             EXEC_FAILED_EXIT: "unavailable", TIMEOUT_EXIT: "timeout",
             OUTPUT_UNDECODABLE_EXIT: "undecodable",
         }.get(code)
-        if failure is None and code not in (0, 128):
+        if failure is None and code != 128:
+            # Reached only on a failure or an empty root, so exit 0 here is
+            # silence, not an answer.
             failure = "failed"
         return {
             "repo_root": None,
@@ -1112,9 +1116,9 @@ def collect(cwd, handoff_doc, paths=None):
     elif auth_state == "unavailable":
         blockers.append({
             "code": "gh-unavailable",
-            "detail": "`gh` could not be run, ended abnormally, or its answer could not be read, "
-                      "so whether it is authenticated is unknown. Is it "
-                      "installed and on PATH?",
+            "detail": "`gh` could not be run, ended abnormally, or its answer "
+                      "could not be read, so whether it is authenticated is "
+                      "unknown. Is it installed and on PATH?",
         })
     elif auth_state == "unknown-host":
         # With no usable remote that is already reported, and blaming the host
@@ -1129,8 +1133,9 @@ def collect(cwd, handoff_doc, paths=None):
     elif not authenticated:
         blockers.append({
             "code": "gh-unauthenticated",
-            "detail": "`gh` is not authenticated; "
-                      "the run could not open or update a PR.",
+            "detail": "`gh auth status` exited 1: no login, an invalid token, "
+                      "or the API could not be reached to validate it (proxy, "
+                      "TLS, network). The run could not open or update a PR.",
         })
 
     # Without a remote `gh` fails every lookup, and the cause is already

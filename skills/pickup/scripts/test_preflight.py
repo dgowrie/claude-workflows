@@ -919,6 +919,20 @@ class GhAuthState(unittest.TestCase):
         args = self.auth_args(repo, {"GH_HOST": "ghe.example.com"})
         self.assertEqual(args[args.index("--hostname") + 1], "ghe.example.com")
 
+    def test_unauthenticated_does_not_claim_more_than_exit_1_says(self):
+        """`gh auth status` exits 1 for no login, an invalid token, and for an
+        API it could not reach (a proxy or TLS failure), so the blocker names all
+        three instead of calling it a credential problem."""
+        repo = make_repo()
+        with mock.patch.object(preflight, "gh_auth_state",
+                               return_value="unauthenticated"), \
+             mock.patch.object(preflight, "gh_open_prs", return_value=[]):
+            result = preflight.collect(repo, make_handoff_doc())
+        detail = {b["code"]: b["detail"] for b in result["blockers"]}[
+            "gh-unauthenticated"]
+        for phrase in ("no login", "invalid token", "could not be reached"):
+            self.assertIn(phrase, detail)
+
     def test_exit_codes_map_to_states(self):
         for code, state in ((0, "ok"), (1, "unauthenticated"),
                             (preflight.TIMEOUT_EXIT, "timeout"),
@@ -1837,6 +1851,12 @@ class GitUnavailable(unittest.TestCase):
                 codes = self.codes(self.collect_with_toplevel(code))
                 self.assertIn("git-failed", codes)
                 self.assertNotIn("not-a-git-repo", codes)
+
+    def test_silence_from_a_successful_probe_is_a_failure_not_a_missing_repo(self):
+        """Exit 0 with no root says nothing about the directory either."""
+        codes = self.codes(self.collect_with_toplevel(0))
+        self.assertIn("git-failed", codes)
+        self.assertNotIn("not-a-git-repo", codes)
 
     def test_gits_own_failure_is_still_not_a_repository(self):
         codes = self.codes(self.collect_with_toplevel(128))
