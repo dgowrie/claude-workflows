@@ -793,11 +793,17 @@ def _cites_on_first_line(body, citation):
 
     Anywhere in the body would adopt a pull request that merely quotes or
     negates the sentence, and the resume would check it out and push to it.
-    Leading blank lines are skipped, since the host may add them.
+    Leading blank lines are skipped, since the host may add them, and the
+    citation must end the line or be followed by whitespace.
     """
     for line in (body or "").splitlines():
         if line.strip():
-            return line.lstrip().startswith(citation)
+            line = line.lstrip()
+            # The run ends the sentence with a space or a line break, so text
+            # glued to the closing period is not something it wrote.
+            return line.startswith(citation) and (
+                len(line) == len(citation) or line[len(citation)].isspace()
+            )
     return False
 
 

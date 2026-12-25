@@ -930,6 +930,20 @@ class FindRunPrs(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.numbers([make_pr(5, body)]), [])
 
+    def test_text_glued_onto_the_closing_period_is_not_the_citation(self):
+        """The run writes the sentence and then a space or a line break. A
+        suffix attached to the period is not what the run wrote."""
+        cite = citing(self.NAME)
+        for suffix in ("x", "5", ".", "`", "-evil"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.numbers([make_pr(5, cite + suffix)]), [])
+
+    def test_whitespace_or_the_end_of_the_line_after_the_period_is_a_citation(self):
+        cite = citing(self.NAME)
+        for body in (cite, cite + " Closes #1", cite + "\tMode: afk", cite + "\nMore"):
+            with self.subTest(body=body):
+                self.assertEqual(self.numbers([make_pr(5, body)]), [5])
+
     def test_the_citation_survives_layout_the_run_does_not_control(self):
         cite = citing(self.NAME)
         bodies = (
