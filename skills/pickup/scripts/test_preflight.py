@@ -1572,6 +1572,17 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertFalse(facts["head_probe_failed"])
 
 
+class TemporaryDirectoriesAreRegistered(unittest.TestCase):
+    def test_only_the_helper_creates_them(self):
+        """A directory made straight with `mkdtemp` is never removed, so the
+        suite would litter the temp directory again."""
+        source = Path(__file__).read_text(encoding="utf-8")
+        calls = [line for line in source.splitlines()
+                 if re.search(r"tempfile\.mkdtemp\(\)", line)
+                 and not line.lstrip().startswith(("path = ", "`", "#"))]
+        self.assertEqual(calls, [])
+
+
 class Utf8IsPinned(unittest.TestCase):
     """Decoding with the locale's encoding turns UTF-8 into mojibake without an
     error on a latin-1 host, so a non-ASCII path stops matching its CODEOWNERS
@@ -1814,7 +1825,7 @@ class OperationStateUnknown(unittest.TestCase):
     def test_exists_tells_absent_from_unexaminable(self):
         """`Path.exists` has changed what it swallows between Python versions,
         so the probe stats the path itself: only "not there" is False."""
-        present = Path(tempfile.mkdtemp())
+        present = Path(make_temp_dir())
         self.assertIs(preflight._exists(present), True)
         self.assertIs(preflight._exists(present / "absent"), False)
 
