@@ -563,7 +563,9 @@ class Codeowners(unittest.TestCase):
         self.assertIsNone(result["file"])
         self.assertEqual(result["owners"], [])
 
-    def test_glob_rule_matches(self):
+    def test_owners_file_in_dot_github_is_found_and_read(self):
+        """The catch-all `*` never exercises glob matching; what this covers is
+        locating `.github/CODEOWNERS`."""
         repo = make_repo()
         (repo / ".github").mkdir()
         (repo / ".github" / "CODEOWNERS").write_text("* @default-owner\n")
@@ -2365,8 +2367,11 @@ class Resume(unittest.TestCase):
         self.assertEqual(result["existing_pr"]["number"], 11)
 
     def test_absent_pr_is_null(self):
+        """A listing that succeeds but holds only unrelated pull requests, so the
+        matcher actually runs; the empty listing is covered by `FindRunPrs`."""
         repo = make_repo()
-        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+        unrelated = [make_pr(4, "Something else entirely", head="feat/other")]
+        with mock.patch.object(preflight, "gh_open_prs", return_value=unrelated), \
              mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
              mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
             result = preflight.collect(repo, make_handoff_doc())
