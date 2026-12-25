@@ -90,7 +90,7 @@ Writing it first is the whole point: this is the one artifact whose value surviv
 - Mode requested / recommended: afk / afk
 - Preflight: clear (exit 0)
 - Branch: feat/123-feature-card-layout
-- Resumed: no (a resume appends a dated section below instead of rewriting this file)
+- Resumed: no (a later run appends a dated section below instead of rewriting this file)
 
 ## Acceptance criteria
 <the table above, Evidence column empty>
@@ -106,7 +106,7 @@ None.
 
 ### Pull request description
 
-The canonical status surface, updated at every phase boundary and, for the cap counters, whenever one changes. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first non-blank line (the only place preflight looks), which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters.
+The canonical status surface, updated at every phase boundary and, for the cap counters, whenever one changes. It carries the acceptance criteria table with evidence filled in, the Decisions Log, the unverified list, and anything left outstanding. It also cites the handoff document's filename on its first non-blank line (the only place preflight looks), which is how a later run finds this one and resumes instead of starting over, and carries a `Phase:` line with the cap counters, which is where a resume re-enters. A finished review cycle is marked on that line (`cycle 2 complete`), so a resume can tell a finished cycle from one a dead session never completed. `Where` names a file and a symbol or unique snippet, or `-` for a decision no line of the diff shows; line numbers drift under later fixes, so Phase 5 resolves each anchor on the final head.
 
 ```markdown
 Picked up from `handoff-20261010T1415Z-featurecard-layout.md`. Closes #123.
@@ -117,9 +117,9 @@ Mode: afk. Phase: 2 (Implement). Phase 3 attempts: 0 of 3. Phase 4 cycles: 0 of 
 <table, Evidence column filled>
 
 ## Decisions log
-| Decision | Chosen | Rejected | Why |
-| --- | --- | --- | --- |
-| Warning placement | Inline | Toast | Inline keeps it beside the field it describes; both are one-line changes |
+| Decision | Chosen | Rejected | Why | Where |
+| --- | --- | --- | --- | --- |
+| Warning placement | Inline | Toast | Inline keeps it beside the field it describes; both are one-line changes | `FeatureCard.tsx`, `renderWarning` |
 
 ## Unverified
 - AC 2: warning above the fold. Visual confirmation required.
