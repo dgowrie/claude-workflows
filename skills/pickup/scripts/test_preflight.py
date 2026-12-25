@@ -1448,10 +1448,22 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         self.assertEqual(preflight.git_facts(repo)["default_branch"], "master")
 
     def test_a_head_probe_that_could_not_run_is_not_an_unborn_branch(self):
+        """Only the `HEAD` probe is broken. Failing every `rev-parse` also fails
+        `--show-toplevel`, which returns the early facts and never reaches it."""
         repo = make_clone()
-        with mock.patch.object(preflight, "run", side_effect=self.broken("rev-parse")):
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "--verify" in args \
+                    and "HEAD" in args:
+                return preflight.EXEC_FAILED_EXIT, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
             facts = preflight.git_facts(repo)
+        self.assertEqual(facts["repo_root"], str(repo.resolve()))
         self.assertFalse(facts["unborn_branch"])
+        self.assertTrue(facts["head_probe_failed"])
+        self.assertFalse(facts["detached_head"])
 
     def test_a_failed_head_probe_blocks_by_name(self):
         repo = make_clone()
@@ -1472,6 +1484,37 @@ class ExecutionFailureIsNotAnExitStatus(unittest.TestCase):
         facts = preflight.git_facts(make_unborn_repo())
         self.assertTrue(facts["unborn_branch"])
         self.assertFalse(facts["head_probe_failed"])
+
+
+class OperationStateUnknown(unittest.TestCase):
+    """A stopped merge or rebase can leave nothing to commit, so a lookup that
+    failed must not read as a quiet repository."""
+
+    def test_a_failed_marker_lookup_is_unknown(self):
+        repo = make_repo()
+
+        def fake(args, cwd, timeout=None):
+            if args[:2] == ["git", "rev-parse"] and "--git-path" in args:
+                return 128, ""
+            return REAL_RUN(args, cwd, timeout)
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            self.assertEqual(preflight._operation_in_progress(repo), "unknown")
+
+    def test_a_marker_path_that_cannot_be_examined_is_unknown(self):
+        repo = make_repo()
+        with mock.patch.object(preflight, "_probe", return_value=None):
+            self.assertEqual(preflight._operation_in_progress(repo), "unknown")
+
+    def test_unknown_blocks_and_does_not_name_an_operation(self):
+        repo = make_repo()
+        with mock.patch.object(preflight, "_operation_in_progress",
+                               return_value="unknown"):
+            result = preflight.collect(repo, make_handoff_doc())
+        blockers = {b["code"]: b for b in result["blockers"]}
+        self.assertIn("operation-in-progress", blockers)
+        self.assertIn("could not be checked", blockers["operation-in-progress"]["detail"])
+        self.assertNotIn("unknown is", blockers["operation-in-progress"]["detail"])
 
 
 class BranchHistorySaturation(unittest.TestCase):
@@ -2076,6 +2119,30 @@ class Cli(unittest.TestCase):
         parsed = json.loads(output)
         self.assertEqual(parsed["codeowners"]["owners"], ["@skills-team"])
         self.assertTrue(parsed["codeowners"]["readable"])
+
+    def test_paths_can_be_read_from_stdin_nul_separated(self):
+        """A path with a space, or one starting with `-`, survives only when it
+        never passes through argv."""
+        repo = make_repo()
+        (repo / ".github").mkdir()
+        (repo / ".github" / "CODEOWNERS").write_text("-odd.md @odd-team\n")
+        git(repo, "add", ".github/CODEOWNERS")
+        git(repo, "commit", "-q", "-m", "owners")
+        with mock.patch("sys.stdin", io.StringIO("-odd.md\0a b.md\0")):
+            code, output = self.run_main([
+                "--handoff-doc", make_handoff_doc(),
+                "--cwd", str(repo),
+                "--paths-from", "-",
+            ])
+        self.assertEqual(code, preflight.CLEAR)
+        self.assertEqual(json.loads(output)["codeowners"]["owners"], ["@odd-team"])
+
+    def test_paths_from_anything_but_stdin_is_a_usage_error(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, _ = self.run_main(
+                ["--handoff-doc", "x.md", "--paths-from", "somefile"]
+            )
+        self.assertEqual(code, preflight.USAGE_ERROR)
 
     def test_crash_exits_distinctly_and_still_emits_json(self):
         """An uncaught exception exits 1 with empty stdout, which is the blocked

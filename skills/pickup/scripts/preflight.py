@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Report the mechanically checkable preconditions for a `/pickup` run.
 
-Usage: preflight.py --handoff-doc <path> [--cwd <dir>] [--paths <path>...]
+Usage: preflight.py --handoff-doc <path> [--cwd <dir>]
+                    [--paths <path>... | --paths-from -]
 
 Prints one JSON object of facts on stdout and exits:
 
@@ -98,7 +99,8 @@ CLEAR, BLOCKED, USAGE_ERROR, CRASHED = 0, 1, 2, 3
 TIMEOUT_EXIT = 124
 # Returned when a command could not be started at all. Not 1: git itself exits 1
 # for "absent" (`show-ref`, `rev-parse --quiet`) and callers read that as an
-# answer. Not 125 or above 128 either, which git and shells use for their own.
+# answer. Not above 128 either, which git uses for its own fatal errors. A real
+# 126 from a child reads as unknown too, which is the safe side.
 EXEC_FAILED_EXIT = 126
 
 # `gh pr list` pages, and a full page means the window may have cut off the
@@ -823,7 +825,14 @@ def collect(cwd, handoff_doc, paths=None):
         # these depends on another, so each is reported rather than only the
         # first: a reader who fixes one should not then meet a second that was
         # knowable from the start.
-        if facts["operation_in_progress"]:
+        if facts["operation_in_progress"] == "unknown":
+            blockers.append({
+                "code": "operation-in-progress",
+                "detail": "Whether a merge, rebase or similar is stopped partway "
+                          "could not be checked, so a stopped one cannot be ruled "
+                          "out.",
+            })
+        elif facts["operation_in_progress"]:
             blockers.append({
                 "code": "operation-in-progress",
                 "detail": "A {} is stopped partway. The run's next commit would "
@@ -1089,6 +1098,11 @@ def main(argv=None):
     parser.add_argument("--handoff-doc", required=True)
     parser.add_argument("--cwd", default=".")
     parser.add_argument("--paths", nargs="*", default=[])
+    parser.add_argument(
+        "--paths-from", choices=["-"],
+        help="read NUL-separated paths from stdin; unlike --paths it cannot be "
+             "split by the shell's argument limit or read as an option",
+    )
     try:
         args = parser.parse_args(argv)
     except SystemExit as exit_signal:
@@ -1097,7 +1111,10 @@ def main(argv=None):
         return USAGE_ERROR if exit_signal.code else CLEAR
 
     try:
-        result = collect(args.cwd, args.handoff_doc, args.paths)
+        paths = args.paths
+        if args.paths_from:
+            paths = [path for path in sys.stdin.read().split("\0") if path]
+        result = collect(args.cwd, args.handoff_doc, paths)
     except Exception as error:  # noqa: BLE001
         # A traceback leaves the caller parsing an empty stdout. Keep the JSON
         # contract and give the failure its own exit code, so "blocked" never
