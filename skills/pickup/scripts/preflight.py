@@ -55,6 +55,14 @@ Known bounds:
   `branch-ancestry-unknown` when git cannot answer), and a
   closed-unmerged one as `branch-pr-closed`. A resume skips these checks, since
   it leaves the current branch for its own.
+* A run whose pull request already merged is found by a search of the
+  viewer's merged PRs for the handoff document's basename, then the same exact
+  citation test, and blocks as `pickup-run-finished`; a full window blocks as
+  `merged-pr-lookup-truncated`. A closed-unmerged run PR does not block, since
+  starting again after an abandoned run is legitimate. The host's search index
+  decides what the first step sees.
+* A `codeowners` of null means paths were given but no repository was found to
+  read from.
 * The earlier-PR listing for a branch reads `BRANCH_PR_LIST_LIMIT` entries; a
   full window blocks as `branch-history-truncated`.
 * A command that cannot be started returns `EXEC_FAILED_EXIT`, never 1, so the
@@ -108,6 +116,7 @@ EXEC_FAILED_EXIT = 126
 # rather than an ordinary busy one: a 634-PR repo returns in about 3 seconds.
 PR_LIST_LIMIT = 1000
 BRANCH_PR_LIST_LIMIT = 100
+MERGED_PR_LIST_LIMIT = 100
 
 # Only the network-bound `gh` calls get a deadline. `git status` can legitimately
 # take a long time on a large repo with a cold cache, and timing it out would
@@ -616,6 +625,37 @@ def gh_open_prs(cwd):
     return parsed if isinstance(parsed, list) else None
 
 
+def gh_merged_prs(cwd, handoff_doc, viewer):
+    """The viewer's merged PRs that mention the handoff document's basename in
+    their body, or None when the lookup failed.
+
+    A run whose pull request already merged leaves nothing open, so a re-run
+    would start from scratch and repeat the work. The search narrows the window
+    to PRs that plausibly cite the document; `find_run_prs` still applies the
+    exact citation test. Search matching is the host's, so a PR it fails to
+    index is not seen here.
+    """
+    code, out = run(
+        [
+            "gh", "pr", "list",
+            "--state", "merged",
+            "--author", viewer,
+            "--search", '"{}" in:body'.format(os.path.basename(handoff_doc)),
+            "--json", "number,url,headRefName,body,author,isCrossRepository",
+            "--limit", str(MERGED_PR_LIST_LIMIT),
+        ],
+        cwd,
+        timeout=GH_TIMEOUT_SECONDS,
+    )
+    if code != 0 or not out.strip():
+        return None
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
 def gh_viewer(cwd):
     """The authenticated login on the repo's host, or None when unknown."""
     code, out = run(
@@ -963,6 +1003,33 @@ def collect(cwd, handoff_doc, paths=None):
                           ", ".join("#{}".format(pr["number"]) for pr in run_prs)
                       ),
         })
+    if authenticated and open_prs is not None and viewer and not run_prs:
+        merged = gh_merged_prs(cwd, handoff_doc, viewer)
+        if merged is None:
+            if not any(b["code"] == "pr-lookup-failed" for b in blockers):
+                blockers.append({
+                    "code": "pr-lookup-failed",
+                    "detail": "`gh` could not list merged pull requests, so "
+                              "whether this handoff document was already "
+                              "picked up and merged is unknown.",
+                })
+        elif len(merged) >= MERGED_PR_LIST_LIMIT:
+            blockers.append({
+                "code": "merged-pr-lookup-truncated",
+                "detail": "The merged-PR search filled its {}-entry window, so "
+                          "an earlier run's merged PR cannot be ruled out."
+                          .format(MERGED_PR_LIST_LIMIT),
+            })
+        else:
+            finished = find_run_prs(merged, handoff_doc, viewer)
+            if finished:
+                blockers.append({
+                    "code": "pickup-run-finished",
+                    "detail": "PR #{} already merged this handoff document's "
+                              "work. Running it again would repeat the work; "
+                              "write a new handoff document for what remains."
+                              .format(finished[-1]["number"]),
+                })
     branch = facts["current_branch"]
     # The run's own pull request is never "another" one on its branch.
     others = [
@@ -1072,11 +1139,14 @@ def collect(cwd, handoff_doc, paths=None):
                           ),
             })
 
-    owners = (
-        codeowners_for(facts["repo_root"], paths)
-        if facts["repo_root"] and paths
-        else {"file": None, "owners": [], "readable": True}
-    )
+    if not paths:
+        owners = {"file": None, "owners": [], "readable": True}
+    elif facts["repo_root"]:
+        owners = codeowners_for(facts["repo_root"], paths)
+    else:
+        # Paths were asked about and there is no repository to read CODEOWNERS
+        # from, so "nobody owns these" would be a silent zero. Null is unknown.
+        owners = None
 
     result = dict(facts)
     result.update({
@@ -1097,8 +1167,9 @@ def main(argv=None):
     )
     parser.add_argument("--handoff-doc", required=True)
     parser.add_argument("--cwd", default=".")
-    parser.add_argument("--paths", nargs="*", default=[])
-    parser.add_argument(
+    path_source = parser.add_mutually_exclusive_group()
+    path_source.add_argument("--paths", nargs="*", default=[])
+    path_source.add_argument(
         "--paths-from", choices=["-"],
         help="read NUL-separated paths from stdin; unlike --paths it cannot be "
              "split by the shell's argument limit or read as an option",

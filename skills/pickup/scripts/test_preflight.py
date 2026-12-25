@@ -36,6 +36,7 @@ preflight = load()
 REAL_RUN = preflight.run
 # Captured before setUpModule replaces them with defaults for the other tests.
 REAL_GH_BRANCH_PRS = getattr(preflight, "gh_branch_prs", None)
+REAL_GH_MERGED_PRS = getattr(preflight, "gh_merged_prs", None)
 REAL_GH_BASE_REPO = getattr(preflight, "gh_base_repo", None)
 REAL_HAS_REMOTE = getattr(preflight, "has_remote", None)
 REAL_ORIGIN_SLUG = getattr(preflight, "_origin_slug", None)
@@ -72,6 +73,8 @@ def setUpModule():
     global _default_gh_lookups
     _default_gh_lookups = [
         mock.patch.object(preflight, "gh_branch_prs", return_value=[],
+                          create=True),
+        mock.patch.object(preflight, "gh_merged_prs", return_value=[],
                           create=True),
         # A resolved, matching pair, since an unresolved side now blocks.
         mock.patch.object(preflight, "gh_base_repo",
@@ -1909,6 +1912,12 @@ class Blockers(unittest.TestCase):
                 for n in range(preflight.BRANCH_PR_LIST_LIMIT)
             ]
         }
+        yield "pickup-run-finished", repo_with(), doc, {
+            "merged_prs": [make_pr(8, cite)]
+        }
+        yield "merged-pr-lookup-truncated", repo_with(), doc, {
+            "merged_prs": [make_pr(n, "x") for n in range(preflight.MERGED_PR_LIST_LIMIT)]
+        }
         yield "no-remote", repo_with(), doc, {"has_remote": False}
         yield "remote-lookup-failed", repo_with(), doc, {"has_remote": None}
         yield "gh-base-repo-unknown", repo_with(), doc, {"base_repo": None}
@@ -1948,6 +1957,8 @@ class Blockers(unittest.TestCase):
                                    return_value=options.get("viewer", VIEWER)), \
                  mock.patch.object(preflight, "gh_branch_prs",
                                    return_value=options.get("branch_prs", [])), \
+                 mock.patch.object(preflight, "gh_merged_prs",
+                                   return_value=options.get("merged_prs", [])), \
                  mock.patch.object(preflight, "gh_base_repo",
                                    return_value=options.get("base_repo", "github.com/me/fork")), \
                  mock.patch.object(preflight, "has_remote",
@@ -2070,6 +2081,135 @@ class Resume(unittest.TestCase):
         self.assertIsNone(result["existing_pr"])
 
 
+class FinishedRun(unittest.TestCase):
+    """A run whose pull request merged leaves nothing open. Without a lookup of
+    merged pull requests a re-run reads as a fresh one and repeats the work."""
+
+    def collect(self, merged, open_prs=None):
+        repo = make_repo()
+        with mock.patch.object(preflight, "gh_open_prs",
+                               return_value=open_prs or []), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER), \
+             mock.patch.object(preflight, "gh_merged_prs",
+                               return_value=merged) as lookup:
+            result = preflight.collect(repo, make_handoff_doc())
+        return result, lookup
+
+    def codes(self, result):
+        return [b["code"] for b in result["blockers"]]
+
+    def test_a_merged_run_pr_blocks(self):
+        merged = [make_pr(7, citing("handoff-thing.md"))]
+        result, _ = self.collect(merged)
+        self.assertIn("pickup-run-finished", self.codes(result))
+
+    def test_a_merged_pr_by_someone_else_does_not_block(self):
+        merged = [make_pr(7, citing("handoff-thing.md"), login="colleague")]
+        result, _ = self.collect(merged)
+        self.assertNotIn("pickup-run-finished", self.codes(result))
+
+    def test_a_merged_pr_that_only_quotes_the_citation_does_not_block(self):
+        merged = [make_pr(7, "Not " + citing("handoff-thing.md"))]
+        result, _ = self.collect(merged)
+        self.assertNotIn("pickup-run-finished", self.codes(result))
+
+    def test_nothing_merged_is_clear(self):
+        result, _ = self.collect([])
+        self.assertEqual(result["blockers"], [])
+
+    def test_a_failed_lookup_fails_closed(self):
+        result, _ = self.collect(None)
+        self.assertIn("pr-lookup-failed", self.codes(result))
+
+    def test_a_full_window_fails_closed(self):
+        merged = [make_pr(n, "unrelated") for n in range(preflight.MERGED_PR_LIST_LIMIT)]
+        result, _ = self.collect(merged)
+        self.assertIn("merged-pr-lookup-truncated", self.codes(result))
+
+    def test_an_open_run_pr_resumes_without_the_merged_lookup(self):
+        open_prs = [make_pr(11, citing("handoff-thing.md"), head="feat/thing")]
+        result, lookup = self.collect([], open_prs)
+        lookup.assert_not_called()
+        self.assertEqual(result["existing_pr"]["number"], 11)
+
+    def test_the_search_asks_for_merged_prs_by_the_viewer_naming_the_document(self):
+        seen = []
+
+        def fake(args, cwd, timeout=None):
+            seen.append(args)
+            return 0, "[]"
+
+        with mock.patch.object(preflight, "run", side_effect=fake):
+            found = REAL_GH_MERGED_PRS(".", "/tmp/x/handoff-thing.md", VIEWER)
+        self.assertEqual(found, [])
+        args = seen[0]
+        self.assertEqual(args[args.index("--state") + 1], "merged")
+        self.assertEqual(args[args.index("--author") + 1], VIEWER)
+        self.assertIn("handoff-thing.md", args[args.index("--search") + 1])
+        self.assertIn(str(preflight.MERGED_PR_LIST_LIMIT), args)
+
+    def test_failure_modes_are_none_rather_than_empty(self):
+        for result in [(1, ""), (0, ""), (0, "not json"), (0, "{}")]:
+            with self.subTest(result=result), \
+                 mock.patch.object(preflight, "run", return_value=result):
+                self.assertIsNone(
+                    REAL_GH_MERGED_PRS(".", "/tmp/x/h.md", VIEWER)
+                )
+
+
+class CodeownersUnknownWithoutRepo(unittest.TestCase):
+    """Paths were asked about and there was nowhere to read CODEOWNERS from.
+    Reporting an empty, readable result tells the run nobody owns the code."""
+
+    def collect(self, directory, paths):
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            return preflight.collect(directory, make_handoff_doc(), paths)
+
+    def test_paths_with_no_repository_report_null(self):
+        result = self.collect(Path(tempfile.mkdtemp()), ["a.md"])
+        self.assertIn("codeowners", result)
+        self.assertIsNone(result["codeowners"])
+
+    def test_no_paths_with_no_repository_is_still_the_empty_readable_answer(self):
+        result = self.collect(Path(tempfile.mkdtemp()), [])
+        self.assertEqual(result["codeowners"],
+                         {"file": None, "owners": [], "readable": True})
+
+
+class FailureShapesTheOtherTestsMissed(unittest.TestCase):
+    def test_open_pr_listing_that_is_not_a_list_is_a_failure(self):
+        with mock.patch.object(preflight, "run", return_value=(0, '{"a": 1}')):
+            self.assertIsNone(preflight.gh_open_prs("."))
+
+    def test_a_merged_pr_without_a_head_oid_is_unknown(self):
+        repo = make_repo()
+        for missing in (None, ""):
+            with self.subTest(missing=missing):
+                self.assertIsNone(preflight._head_is_within(repo, missing))
+
+    @SKIP_AS_ROOT
+    def test_a_handoff_document_that_exists_but_cannot_be_read_blocks(self):
+        repo = make_repo()
+        doc = make_handoff_doc()
+        os.chmod(doc, 0o000)
+        self.addCleanup(os.chmod, doc, 0o644)
+        with mock.patch.object(preflight, "gh_open_prs", return_value=[]), \
+             mock.patch.object(preflight, "gh_auth_state", return_value="ok"), \
+             mock.patch.object(preflight, "gh_viewer", return_value=VIEWER):
+            result = preflight.collect(repo, doc)
+        self.assertIn("handoff-doc-unreadable",
+                      [b["code"] for b in result["blockers"]])
+        self.assertFalse(result["handoff_doc"]["readable"])
+
+    def test_a_directory_only_pattern_does_not_claim_a_file_of_that_name(self):
+        self.assertFalse(preflight._codeowners_matches("docs/", "docs"))
+        self.assertFalse(preflight._codeowners_matches("docs/", "src/docs"))
+        self.assertTrue(preflight._codeowners_matches("docs/", "docs/a.md"))
+
+
 class Cli(unittest.TestCase):
     def run_main(self, argv, prs=None, authed="ok"):
         out = []
@@ -2142,6 +2282,16 @@ class Cli(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             code, _ = self.run_main(
                 ["--handoff-doc", "x.md", "--paths-from", "somefile"]
+            )
+        self.assertEqual(code, preflight.USAGE_ERROR)
+
+    def test_paths_and_paths_from_together_are_a_usage_error(self):
+        """Taking one silently would report owners for a different list than the
+        caller thinks it asked about."""
+        with contextlib.redirect_stderr(io.StringIO()), \
+             mock.patch("sys.stdin", io.StringIO("")):
+            code, _ = self.run_main(
+                ["--handoff-doc", "x.md", "--paths", "a.md", "--paths-from", "-"]
             )
         self.assertEqual(code, preflight.USAGE_ERROR)
 
