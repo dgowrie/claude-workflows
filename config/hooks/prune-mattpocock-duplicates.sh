@@ -10,7 +10,7 @@
 #   skips hooks carrying this marker.
 #
 # Why this exists:
-#   The mattpocock-skills Claude Code plugin ships ~25 skills as one bundle
+#   The mattpocock-skills Claude Code plugin ships its skills as one bundle
 #   (installed for the `teach` skill, kept current via the plugin's auto-update).
 #   Several bundle skills share a name with my personal ~/.claude/skills copies.
 #   Slash invocation already favors mine (the plugin's are namespaced
@@ -58,18 +58,27 @@ pruned=(
   code-review  # Competes with the built-in /code-review and my /pr-review.
 )
 
-# The cache layout is <version>/skills/<category>/<name>/SKILL.md. In find
-# -path a * also matches "/", so the pattern is anchored at plugin_root and the
-# depth pinned to 5: each * is then exactly one path component, and a listed
-# name nested inside a kept skill (research/pr/SKILL.md) is left alone. find
-# rather than a shell glob, because find does not follow a symlinked version
-# folder out of the cache. If upstream changes the layout depth, nothing is
-# pruned and the skills reappear, as with a rename.
+# The cache layout is <version>/skills/<category>/<name>/SKILL.md.
+#
+# - find runs from inside plugin_root on relative paths, because -path reads
+#   its argument as a glob: a HOME containing [ or \ in the pattern would
+#   match nothing.
+# - In -path a * also matches "/", so the pattern is anchored at ./ and the
+#   depth pinned to 5: each * is then exactly one path component, and a listed
+#   name nested inside a kept skill (research/pr/SKILL.md) is left alone.
+# - -print0 with read -d '', so a folder name holding a newline cannot split
+#   into fragments that rm -rf would resolve elsewhere.
+# - find rather than a shell glob, because find does not follow a symlinked
+#   version folder out of the cache. A symlinked plugin_root itself is
+#   followed by the cd, which prunes the same folders inside its target.
+#
+# If upstream changes the layout depth, nothing is pruned and the skills
+# reappear, as with a rename.
 for name in "${pruned[@]}"; do
-  while IFS= read -r skill_md; do
-    rm -rf "$(dirname "$skill_md")"
-  done < <(find "$plugin_root" -mindepth 5 -maxdepth 5 -type f \
-             -path "$plugin_root/*/skills/*/${name}/SKILL.md" 2>/dev/null)
+  while IFS= read -r -d '' skill_md; do
+    rm -rf "${plugin_root:?}/${skill_md%/SKILL.md}"
+  done < <(cd "$plugin_root" && find . -mindepth 5 -maxdepth 5 -type f \
+             -path "./*/skills/*/${name}/SKILL.md" -print0 2>/dev/null)
 done
 
 exit 0
