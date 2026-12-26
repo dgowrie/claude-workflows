@@ -8,14 +8,19 @@ HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prune-mattpocock-duplicates.
 [ -x "$HOOK" ] || { echo "ERROR: hook not found or not executable: $HOOK" >&2; exit 1; }
 
 # The hook deletes under $HOME, so it only ever runs against throwaway HOMEs;
-# the real plugin cache is never touched.
-fake_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test.XXXXXX") || exit 1
+# the real plugin cache is never touched. The brackets in the name put a glob
+# character in HOME, which the hook must treat as a literal path.
+fake_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test[1].XXXXXX") || exit 1
 # Armed before the second mktemp so a failure there still cleans up the first;
 # ${empty_home:-} keeps set -u from aborting the trap while it is unset.
 trap 'rm -rf "$fake_home" "${empty_home:-}"' EXIT
 empty_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test.XXXXXX") || exit 1
 marketplace="$fake_home/.claude/plugins/cache/claude-plugins-official"
 plugin_root="$marketplace/mattpocock-skills"
+# The hook runs from here, so a path fragment that escapes the cache as a
+# relative path lands somewhere the test can check.
+work_dir="$fake_home/cwd"
+mkdir -p "$work_dir/pr"
 pass=0; fail=0
 
 report() { # name ok(0|1) detail
@@ -33,7 +38,7 @@ add_skill() { # skills-dir category/name[/...]
 
 run_hook() { # name home
   local status
-  HOME="$2" "$HOOK"
+  (cd "$work_dir" && HOME="$2" "$HOOK")
   status=$?
   [ "$status" -eq 0 ]
   report "$1" $? "exit $status"
@@ -81,6 +86,21 @@ done
 # stay inside mattpocock-skills.
 sibling_skills="$marketplace/other-plugin/1.0.0/skills"
 add_skill "$sibling_skills" engineering/tdd
+# A version folder symlinked out of the cache: the hook must not follow it.
+outside_skills="$fake_home/outside/skills"
+add_skill "$outside_skills" engineering/tdd
+ln -s "$fake_home/outside" "$plugin_root/9.9.9"
+# A listed name four levels down but not under a version folder: only the
+# anchored pattern tells it apart from <version>/skills/<category>/<name>.
+add_skill "$plugin_root/skills" engineering/research/pr
+# A category folder whose name holds a newline. Read line by line, find's
+# output splits into "<root>/9.0.0/skills/x" and a relative "./pr/SKILL.md",
+# so the hook would delete the version's whole skills folder and the pr
+# folder in its working directory.
+newline_skills="$plugin_root/9.0.0/skills"
+add_skill "$newline_skills" "x
+./pr"
+add_skill "$newline_skills" engineering/research
 
 run_hook "Hook exits 0" "$fake_home"
 
@@ -94,6 +114,12 @@ for version in 1.2.3 1.3.1; do
   done
 done
 expect "other-plugin: engineering/tdd kept" kept "$sibling_skills/engineering/tdd"
+expect "symlinked version dir: target kept" kept "$outside_skills/engineering/tdd"
+expect "unversioned skills/engineering/research/pr kept" kept "$plugin_root/skills/engineering/research/pr"
+expect "newline category: its own pr pruned" gone "$newline_skills/x
+./pr"
+expect "newline category: sibling research kept" kept "$newline_skills/engineering/research"
+expect "newline category: cwd pr kept" kept "$work_dir/pr"
 
 # No plugin installed: nothing to prune, and the session must still start.
 run_hook "No plugin cache exits 0" "$empty_home"
