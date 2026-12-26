@@ -51,8 +51,9 @@ pruned=(
   writing-for-agents
 
   # No personal counterpart; switched off pending re-assessment. Removing a
-  # line only stops the pruning: the deleted folder returns when the plugin
-  # next re-materializes (an update, or a reinstall via /plugin).
+  # line only stops the pruning: the deleted folder returns when a plugin
+  # update installs a new version folder. Whether a reinstall of the same
+  # version restores it is untested.
   # TODO: re-assess whether to keep these switched off (#159)
   pr           # "Use when writing a PR body." Overrides each repo's own PR conventions.
   code-review  # Competes with the built-in /code-review and my /pr-review.
@@ -62,10 +63,15 @@ pruned=(
 #
 # - The hook cd's into plugin_root once and works on relative paths from
 #   there. -path reads its argument as a glob, so a HOME containing [ or \ in
-#   the pattern would match nothing. And find and rm then see the same tree:
-#   with a HOME like x/link/../h, a logical cd folds it to x/h while rm on
-#   the full path resolves it physically, so one tree was listed and the
-#   other deleted in. cd -P uses the physical tree, the one the path opens.
+#   the pattern would match nothing. find and rm both run relative to that one
+#   directory, so they always see the same tree.
+# - -P makes that directory the physical one the [ -d ] check above tested,
+#   for a HOME like x/link/../h that a logical cd would fold to x/h. Which
+#   tree Claude Code itself reads for such a HOME is untested.
+# - CDPATH= keeps a relative HOME from being looked up under CDPATH, which
+#   would also print the path, and a SessionStart hook's stdout is added to
+#   the session's context. If cd fails, the hook stops rather than search its
+#   starting directory, which is normally the session's project.
 # - In -path a * also matches "/", so the pattern is anchored at ./ and the
 #   depth pinned to 5: each * is then exactly one path component, and a listed
 #   name nested inside a kept skill (research/pr/SKILL.md) is left alone.
@@ -79,7 +85,7 @@ pruned=(
 #
 # If upstream changes the layout depth, nothing is pruned and the skills
 # reappear, as with a rename.
-cd -P "$plugin_root" || exit 0
+CDPATH='' cd -P "$plugin_root" || exit 0
 for name in "${pruned[@]}"; do
   while IFS= read -r -d '' skill_md; do
     rm -rf "${skill_md%/SKILL.md}"
