@@ -3,11 +3,11 @@ name: tests
 # Runs the tests for the repo's decision-making scripts: the pr-review-bot-loop
 # detector, whose exit codes decide whether a review loop terminates, and the
 # pickup preflight, whose exit code decides whether an unattended run starts at
-# all. Other executable logic in the repo is not covered here: the *.test.sh
-# scripts under config/hooks/ and config/scripts/, which nothing runs
-# automatically, and config/hooks/block-claude-attribution.sh,
-# skills/work-next-task/scripts/ralph.sh and workflows/sync/sync-skills.sh,
-# which have no tests.
+# all. Other executable logic in the repo is not covered here: config/hooks/
+# and config/scripts/ have *.test.sh scripts that nothing runs automatically,
+# and config/hooks/block-claude-attribution.sh,
+# skills/work-next-task/scripts/ralph.sh and workflows/sync/sync-skills.sh
+# have no tests.
 
 on:
   pull_request:
