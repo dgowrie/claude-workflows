@@ -10,9 +10,12 @@ HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prune-mattpocock-duplicates.
 # The hook deletes under $HOME, so it only ever runs against throwaway HOMEs;
 # the real plugin cache is never touched.
 fake_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test.XXXXXX") || exit 1
+# Armed before the second mktemp so a failure there still cleans up the first;
+# ${empty_home:-} keeps set -u from aborting the trap while it is unset.
+trap 'rm -rf "$fake_home" "${empty_home:-}"' EXIT
 empty_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test.XXXXXX") || exit 1
-trap 'rm -rf "$fake_home" "$empty_home"' EXIT
-plugin_root="$fake_home/.claude/plugins/cache/claude-plugins-official/mattpocock-skills"
+marketplace="$fake_home/.claude/plugins/cache/claude-plugins-official"
+plugin_root="$marketplace/mattpocock-skills"
 pass=0; fail=0
 
 report() { # name ok(0|1) detail
@@ -23,9 +26,9 @@ report() { # name ok(0|1) detail
   fi
 }
 
-add_skill() { # version category name
-  mkdir -p "$plugin_root/$1/skills/$2/$3"
-  printf -- '---\nname: %s\n---\n' "$3" > "$plugin_root/$1/skills/$2/$3/SKILL.md"
+add_skill() { # skills-dir category/name[/...]
+  mkdir -p "$1/$2"
+  printf -- '---\nname: %s\n---\n' "${2##*/}" > "$1/$2/SKILL.md"
 }
 
 run_hook() { # name home
@@ -43,27 +46,54 @@ expect() { # name want(gone|kept) path
   report "$1" $? "want $2, got $got"
 }
 
+# Every name the hook prunes, each under its upstream category. Written from
+# the upstream repo rather than copied from the hook's list, so a typo in the
+# list fails here instead of silently pruning nothing.
+pruned_skills="
+  engineering/codebase-design
+  engineering/domain-modeling
+  engineering/prototype
+  engineering/tdd
+  productivity/grilling
+  productivity/writing-for-agents
+  engineering/pr
+  engineering/code-review
+"
+# Folders that must survive. Matching is on the whole folder name at the
+# skill's own depth, so neither a longer name that starts with a listed one
+# (pr-review), nor one that ends with it (setup-pr), nor a listed name nested
+# inside a kept skill (research/pr) is pruned.
+kept_skills="
+  engineering/research
+  engineering/pr-review
+  engineering/setup-pr
+  engineering/research/pr
+"
+
 # Two version dirs, because a plugin update leaves the old checkout beside the
 # new one and both must be pruned.
 for version in 1.2.3 1.3.1; do
-  add_skill "$version" engineering tdd
-  add_skill "$version" engineering pr
-  add_skill "$version" engineering code-review
-  add_skill "$version" engineering research
-  add_skill "$version" engineering pr-review
+  for skill in $pruned_skills $kept_skills; do
+    add_skill "$plugin_root/$version/skills" "$skill"
+  done
 done
+# Another plugin in the same marketplace with a same-named skill: pruning must
+# stay inside mattpocock-skills.
+sibling_skills="$marketplace/other-plugin/1.0.0/skills"
+add_skill "$sibling_skills" engineering/tdd
 
 run_hook "Hook exits 0" "$fake_home"
 
 for version in 1.2.3 1.3.1; do
-  skills="$plugin_root/$version/skills/engineering"
-  expect "$version: duplicate (tdd) pruned"             gone "$skills/tdd"
-  expect "$version: switched-off skill (pr) pruned"     gone "$skills/pr"
-  expect "$version: switched-off (code-review) pruned"  gone "$skills/code-review"
-  expect "$version: unlisted skill (research) kept"     kept "$skills/research"
-  # Matching is on the whole folder name, so a prefix of a listed name is safe.
-  expect "$version: prefix match (pr-review) kept"      kept "$skills/pr-review"
+  skills="$plugin_root/$version/skills"
+  for skill in $pruned_skills; do
+    expect "$version: $skill pruned" gone "$skills/$skill"
+  done
+  for skill in $kept_skills; do
+    expect "$version: $skill kept" kept "$skills/$skill"
+  done
 done
+expect "other-plugin: engineering/tdd kept" kept "$sibling_skills/engineering/tdd"
 
 # No plugin installed: nothing to prune, and the session must still start.
 run_hook "No plugin cache exits 0" "$empty_home"
