@@ -60,9 +60,12 @@ pruned=(
 
 # The cache layout is <version>/skills/<category>/<name>/SKILL.md.
 #
-# - find runs from inside plugin_root on relative paths, because -path reads
-#   its argument as a glob: a HOME containing [ or \ in the pattern would
-#   match nothing.
+# - The hook cd's into plugin_root once and works on relative paths from
+#   there. -path reads its argument as a glob, so a HOME containing [ or \ in
+#   the pattern would match nothing. And find and rm then see the same tree:
+#   with a HOME like x/link/../h, a logical cd folds it to x/h while rm on
+#   the full path resolves it physically, so one tree was listed and the
+#   other deleted in. cd -P uses the physical tree, the one the path opens.
 # - In -path a * also matches "/", so the pattern is anchored at ./ and the
 #   depth pinned to 5: each * is then exactly one path component, and a listed
 #   name nested inside a kept skill (research/pr/SKILL.md) is left alone.
@@ -71,13 +74,16 @@ pruned=(
 # - find rather than a shell glob, because find does not follow a symlinked
 #   version folder out of the cache. A symlinked plugin_root itself is
 #   followed by the cd, which prunes the same folders inside its target.
+# - read -r, so a backslash in a name (a version folder named \.\.) is not
+#   unescaped into a different path.
 #
 # If upstream changes the layout depth, nothing is pruned and the skills
 # reappear, as with a rename.
+cd -P "$plugin_root" || exit 0
 for name in "${pruned[@]}"; do
   while IFS= read -r -d '' skill_md; do
-    rm -rf "${plugin_root:?}/${skill_md%/SKILL.md}"
-  done < <(cd "$plugin_root" && find . -mindepth 5 -maxdepth 5 -type f \
+    rm -rf "${skill_md%/SKILL.md}"
+  done < <(find . -mindepth 5 -maxdepth 5 -type f \
              -path "./*/skills/*/${name}/SKILL.md" -print0 2>/dev/null)
 done
 
