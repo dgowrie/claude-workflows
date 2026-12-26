@@ -5,8 +5,9 @@ name: tests
 # pickup preflight, whose exit code decides whether an unattended run starts at
 # all. Other executable logic in the repo is not covered here: the *.test.sh
 # scripts under config/hooks/ and config/scripts/, which nothing runs
-# automatically, and skills/work-next-task/scripts/ralph.sh and
-# workflows/sync/sync-skills.sh, which have no tests.
+# automatically, and config/hooks/block-claude-attribution.sh,
+# skills/work-next-task/scripts/ralph.sh and workflows/sync/sync-skills.sh,
+# which have no tests.
 
 on:
   pull_request:
