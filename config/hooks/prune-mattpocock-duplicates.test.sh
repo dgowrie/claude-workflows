@@ -13,7 +13,9 @@ HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prune-mattpocock-duplicates.
 fake_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test[1].XXXXXX") || exit 1
 # Armed before the second mktemp so a failure there still cleans up the first;
 # ${empty_home:-} keeps set -u from aborting the trap while it is unset.
-trap 'rm -rf "$fake_home" "${empty_home:-}"' EXIT
+# A plugin root locked with chmod 000 below is unlocked first, so rm can clean
+# up whatever is inside it.
+trap '[ -n "${locked_root:-}" ] && chmod 700 "$locked_root"; rm -rf "$fake_home" "${empty_home:-}"' EXIT
 empty_home=$(mktemp -d "${TMPDIR:-/tmp}/prune-hook-test.XXXXXX") || exit 1
 marketplace="$fake_home/.claude/plugins/cache/claude-plugins-official"
 plugin_root="$marketplace/mattpocock-skills"
@@ -37,11 +39,15 @@ add_skill() { # skills-dir category/name[/...]
 }
 
 run_hook() { # name home
-  local status
-  (cd "$work_dir" && HOME="$2" "$HOOK")
+  local status output
+  output=$(cd "$work_dir" && HOME="$2" "$HOOK")
   status=$?
   [ "$status" -eq 0 ]
   report "$1" $? "exit $status"
+  # A SessionStart hook's stdout is added to the session's context, so the
+  # hook must print nothing there.
+  [ -z "$output" ]
+  report "$1: no stdout" $? "${#output} bytes"
 }
 
 expect() { # name want(gone|kept) path
@@ -151,6 +157,39 @@ run_hook "HOME through link/.. exits 0" "$dotdot/x/link/../h"
 expect "HOME through link/..: physical tdd pruned" gone "$physical_skills/engineering/tdd"
 expect "HOME through link/..: physical grilling pruned" gone "$physical_skills/productivity/grilling"
 expect "HOME through link/..: logical tdd kept" kept "$logical_skills/engineering/tdd"
+
+# A relative HOME with CDPATH set: cd would search CDPATH first, jump into
+# the same-named tree there, and print its path. The hook must prune the tree
+# the [ -d ] check found, relative to its starting directory.
+cache_suffix_v=".claude/plugins/cache/claude-plugins-official/mattpocock-skills/1.0.0/skills"
+relative_skills="$work_dir/relhome/$cache_suffix_v"
+cdpath_skills="$fake_home/cdpath/relhome/$cache_suffix_v"
+add_skill "$relative_skills" engineering/tdd
+add_skill "$cdpath_skills" engineering/tdd
+
+CDPATH="$fake_home/cdpath" run_hook "Relative HOME with CDPATH exits 0" relhome
+
+expect "Relative HOME with CDPATH: starting-dir tdd pruned" gone "$relative_skills/engineering/tdd"
+expect "Relative HOME with CDPATH: CDPATH tdd kept" kept "$cdpath_skills/engineering/tdd"
+
+# A plugin root that exists but cannot be entered. If the hook ran find
+# anyway, it would search its starting directory, normally the session's
+# project, and delete matching folders there. Root ignores permissions, so
+# this case only runs as a normal user.
+if [ "$(id -u)" -ne 0 ]; then
+  locked_home="$fake_home/locked"
+  locked_root="$locked_home/.claude/plugins/cache/claude-plugins-official/mattpocock-skills"
+  mkdir -p "$locked_root"
+  chmod 000 "$locked_root"
+  add_skill "$work_dir/v/skills" engineering/tdd
+
+  run_hook "Unenterable plugin root exits 0" "$locked_home" 2>/dev/null
+
+  expect "Unenterable plugin root: starting-dir tdd kept" kept "$work_dir/v/skills/engineering/tdd"
+  chmod 700 "$locked_root"
+else
+  echo "SKIP  Unenterable plugin root (running as root)"
+fi
 
 # No plugin installed: nothing to prune, and the session must still start.
 run_hook "No plugin cache exits 0" "$empty_home"
