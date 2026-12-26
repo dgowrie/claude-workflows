@@ -24,12 +24,12 @@
 #   duplicates back. This SessionStart hook re-prunes them every session, so the
 #   removal is durable and self-healing after updates.
 #
-# Scope: only the duplicates that auto-fire (and thus actually compete). The
-# other name collisions in the bundle are disable-model-invocation, so they
-# never auto-fire and cost nothing; they are left in place. The same reasoning
-# rules out a gentler off switch for a bundle skill with no personal copy: the
-# only per-skill toggle, skillOverrides, ignores plugin skills, so pruning is
-# the way to switch one off without disabling the whole plugin.
+# Scope: the duplicates that auto-fire (and thus actually compete), plus bundle
+# skills switched off outright. The other name collisions in the bundle are
+# disable-model-invocation, so they never auto-fire and cost nothing; they are
+# left in place. A bundle skill with no personal copy has no gentler off switch
+# either: skillOverrides ignores plugin skills (see above), so pruning is the
+# only per-skill switch short of disabling the whole plugin.
 #
 # Source of truth: claude-workflows/config/hooks/. Reached via a symlink in
 # ~/.claude/hooks/. If Matt renames or moves one of these skills upstream, its
@@ -58,10 +58,18 @@ pruned=(
   code-review  # Competes with the built-in /code-review and my /pr-review.
 )
 
+# The cache layout is <version>/skills/<category>/<name>/SKILL.md. In find
+# -path a * also matches "/", so the pattern is anchored at plugin_root and the
+# depth pinned to 5: each * is then exactly one path component, and a listed
+# name nested inside a kept skill (research/pr/SKILL.md) is left alone. find
+# rather than a shell glob, because find does not follow a symlinked version
+# folder out of the cache. If upstream changes the layout depth, nothing is
+# pruned and the skills reappear, as with a rename.
 for name in "${pruned[@]}"; do
   while IFS= read -r skill_md; do
     rm -rf "$(dirname "$skill_md")"
-  done < <(find "$plugin_root" -type f -path "*/skills/*/${name}/SKILL.md" 2>/dev/null)
+  done < <(find "$plugin_root" -mindepth 5 -maxdepth 5 -type f \
+             -path "$plugin_root/*/skills/*/${name}/SKILL.md" 2>/dev/null)
 done
 
 exit 0
