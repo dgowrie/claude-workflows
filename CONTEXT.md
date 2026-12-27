@@ -37,11 +37,11 @@ The point where a phase's done condition is met and the next phase is about to s
 _Avoid_: checkpoint, transition
 
 **Review cycle**:
-One pass of the bot review loop to a clean result, followed by one adversarial review. The bot loop's own rounds happen inside a cycle.
+One bot review loop run to a clean result, then one adversarial review; when no bot reviewer is configured, the adversarial review alone. The bot loop's own rounds happen inside a cycle.
 _Avoid_: round, iteration
 
 **Hand back**:
-The final phase: confirm CI, post the review guidance, mark the pull request ready, request a reviewer, and print the summary.
+The final phase, which turns a reviewed draft into a pull request ready for a human: CI confirmed, review guidance posted, marked ready, and a reviewer requested or their absence stated.
 _Avoid_: handover, wrap-up
 
 ### Triage
@@ -51,7 +51,7 @@ Phase 0: reading the handoff document, fixing a verification method for each acc
 _Avoid_: assessment, intake
 
 **Triage file**:
-The artifact written beside the handoff document as soon as preflight returns, recording the preflight result, classifications and blockers. It survives a run that never opens a pull request.
+The local artifact a run writes as soon as preflight returns, recording the preflight result, classifications and blockers. It survives a run that never opens a pull request.
 _Avoid_: triage record, triage log
 
 **Open question**:
@@ -59,16 +59,16 @@ Something the handoff document leaves undecided. Each one is classed as a hard b
 _Avoid_: unknown, ambiguity
 
 **Judgment call**:
-An open question the run decides itself by building the cheaper option to reverse, then records in the Decisions Log.
+An open question cheap enough to reverse that it is not a hard blocker; however it is resolved, by the run or by the human, the resolution is recorded in the Decisions Log.
 _Avoid_: decision point, soft decision
 
 **Hard blocker**:
-An open question, or a property of the task itself, that stops the run in every mode; `--force` does not reach it. Preflight reports some of them.
+A condition that stops the run in every mode, which `--force` does not reach: an open question, a property of the task itself, or the state of its inputs or environment. Preflight reports some of them.
 _Avoid_: blocker (unqualified), showstopper
 
 **Decisions Log**:
-The table in a pull request description recording each judgment call: what was chosen, what was rejected, why, and where in the diff it shows.
-_Avoid_: decision log, Decisions log, decision record
+The table in a pull request description recording each judgment call and each review finding declined without a thread: what was chosen, what was rejected, why, and where in the diff it shows.
+_Avoid_: decision log, decision record
 
 ### Modes
 
@@ -77,7 +77,7 @@ How much a human takes part in a run: `afk`, `semi` or `hitl`, ordered by strict
 _Avoid_: level, autonomy setting
 
 **`afk`**:
-The mode with no human present: open questions are decided the reversible way and logged, and the run stops only at a hard blocker or a cap.
+The mode with no human present: judgment calls are decided the reversible way and logged, and neither triage nor a phase boundary stops for review.
 
 **`semi`**:
 The mode where decisions are provisional and the run stops at triage and at each phase boundary with a batch of what it decided. Triage never recommends it.
