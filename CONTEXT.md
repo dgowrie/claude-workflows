@@ -8,7 +8,7 @@ The shared vocabulary of this repository's skills and workflows, grouped by the 
 
 How one Claude Code session hands unfinished work to another, and how a run drives it to a pull request a human can review.
 
-Each term in this group means what it means in `/handoff` and `/pickup`; another skill's term of the same name, such as its phases, its mode or its round cap, is written with the skill's name, as in `/pr-review-adversarial`'s Phase 2. The verdict words of the skills `/pickup` calls are mapped to Confirmed and Wrong, not replaced.
+Each term in this group means what it means in `/handoff` and `/pickup`; another skill's term of the same name, such as its phases, its mode or its round limit, is written with the skill's name, as in `/pr-review-adversarial`'s Phase 2. The verdict words of the skills `/pickup` calls are mapped to Confirmed and Wrong, not replaced; a finding they leave as a question or undecided goes under Outstanding.
 
 #### Handoff and run
 
@@ -18,7 +18,7 @@ _Avoid_: handoff doc, handoff file, brief
 
 **Run**:
 One execution of `/pickup` against one handoff document, ending in a reviewed pull request or a stop the run cannot continue past; the `semi` and `hitl` stops for review are pauses inside it, continued by the human's reply.
-_Avoid_: job, pickup session; not "session", which is the Claude Code session a run executes in; a CI workflow's run is a "CI run"
+_Avoid_: job, pickup session; not "session", which is the Claude Code session a run executes in; not "run" alone for a CI workflow's run, which is a "CI run"
 
 **Resume**:
 A run that finds its own open pull request citing the same handoff document, not yet marked done, and continues from the phase that pull request's description records.
@@ -70,7 +70,7 @@ _Avoid_: untested
 
 **Open question**:
 Something the handoff document leaves undecided. Each one is classed as a hard blocker or a judgment call.
-_Avoid_: ambiguity; not "unknown", which is the result of a lookup that failed or was truncated
+_Avoid_: ambiguity; not "unknown", which is a state the run could not establish: a read that failed, was truncated, or returned something it cannot interpret
 
 **Judgment call**:
 An open question that matches no hard blocker and is cheap to reverse; however it is resolved, by the run or by the human, the resolution is recorded in the Decisions Log.
@@ -87,7 +87,7 @@ _Avoid_: decision log, decision record
 #### Review and CI
 
 **Fix round**:
-One fix for a failed local or CI validation, followed by that validation again: local first, then CI once local is green. Each one spends a Phase 3 attempt, wherever the failure surfaces; a fix for a review finding is not one.
+One fix for a failed local or CI validation, followed by that validation again: local first, then CI once local is green. Each one is counted on `Phase 3 attempts`, wherever the failure surfaces; a fix for a review finding is not one.
 _Avoid_: attempt, round (unqualified)
 
 **Cap**:
@@ -115,7 +115,7 @@ An in-scope review finding the run judges invalid, whatever verdict word the rev
 _Avoid_: declined, dropped
 
 **Outstanding**:
-The section of the pull request description listing what the run leaves for the human: out-of-scope findings, findings the reviewers left as questions for the author or never decided, and what remained open when a cap stopped the run.
+The section of the pull request description listing what the run leaves for the human, such as out-of-scope findings, findings the reviewers left as questions for the author or never decided, what remained open when the run took the cap path, and a CI after ready that was red or pending.
 _Avoid_: open items; not "follow-up", which is the issue raised for an out-of-scope finding
 
 **Out-of-scope finding**:
