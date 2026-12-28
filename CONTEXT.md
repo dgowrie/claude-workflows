@@ -1,12 +1,14 @@
 # claude-workflows
 
-The shared vocabulary of this repository's skills and workflows, grouped by the area that coins each term. So far only `/handoff` and `/pickup` have entries.
+The shared vocabulary of this repository's skills and workflows, grouped by the area that coins each term. An _Avoid_ word is avoided only as a name for its entry's concept; identifiers (flags, fields, headings, counters) are exempt.
 
 ## Language
 
 ### Handoff and pickup
 
 How one Claude Code session hands unfinished work to another, and how a run drives it to a pull request a human can review.
+
+Each term in this group means what it means in `/handoff` and `/pickup`; another skill's term of the same name, such as its phases, its mode or its round cap, is written with the skill's name, as in `/pr-review-adversarial`'s Phase 2. The verdict words of the skills `/pickup` calls are mapped to Confirmed and Wrong, not replaced.
 
 #### Handoff and run
 
@@ -16,7 +18,7 @@ _Avoid_: handoff doc, handoff file, brief
 
 **Run**:
 One execution of `/pickup` against one handoff document, ending in a reviewed pull request or a stop the run cannot continue past; the `semi` and `hitl` stops for review are pauses inside it, continued by the human's reply.
-_Avoid_: job, pickup session; not "session", which is the Claude Code session a run executes in
+_Avoid_: job, pickup session; not "session", which is the Claude Code session a run executes in; a CI workflow's run is a "CI run"
 
 **Resume**:
 A run that finds its own open pull request citing the same handoff document, not yet marked done, and continues from the phase that pull request's description records.
@@ -41,11 +43,11 @@ The point where a phase's done condition is met and the next phase is about to s
 _Avoid_: checkpoint, transition
 
 **Review cycle**:
-One `/pr-review-bot-loop` run to a clean bot pass, then one `/pr-review-adversarial` pass; when the run establishes that no reviewer the bot loop can drive is configured, the adversarial pass alone. The bot loop's own rounds happen inside a cycle.
+`/pr-review-bot-loop` to a clean bot pass, then one `/pr-review-adversarial` pass; when the run establishes that no reviewer the bot loop can drive is configured, the adversarial pass alone. The bot loop's own rounds happen inside a cycle.
 _Avoid_: iteration; not "round", which names a fix round or a bot-loop round
 
 **Hand back**:
-The final phase, which turns a reviewed draft into a pull request ready for a human: CI settled before and after it is marked ready, the Decisions Log's `:notebook:` comments posted, a reviewer requested or their absence stated, and a summary printed.
+The final phase, which turns a reviewed draft into a pull request ready for human review.
 _Avoid_: handover, wrap-up
 
 #### Triage
@@ -68,10 +70,10 @@ _Avoid_: untested
 
 **Open question**:
 Something the handoff document leaves undecided. Each one is classed as a hard blocker or a judgment call.
-_Avoid_: unknown, ambiguity
+_Avoid_: ambiguity; not "unknown", which is the result of a lookup that failed or was truncated
 
 **Judgment call**:
-An open question cheap enough to reverse that it is not a hard blocker; however it is resolved, by the run or by the human, the resolution is recorded in the Decisions Log.
+An open question that matches no hard blocker and is cheap to reverse; however it is resolved, by the run or by the human, the resolution is recorded in the Decisions Log.
 _Avoid_: decision point, soft decision, fork
 
 **Hard blocker**:
@@ -85,7 +87,7 @@ _Avoid_: decision log, decision record
 #### Review and CI
 
 **Fix round**:
-One fix and its validation: local first, then CI once local is green. It counts against the same cap in whichever phase it happens.
+One fix for a failed local or CI validation, followed by that validation again: local first, then CI once local is green. Each one spends a Phase 3 attempt, wherever the failure surfaces; a fix for a review finding is not one.
 _Avoid_: attempt, round (unqualified)
 
 **Cap**:
@@ -93,7 +95,7 @@ A limit on fix rounds or on review cycles, kept as a counter in the pull request
 _Avoid_: quota
 
 **Cap path**:
-The stop a run takes when a cap is spent, or when CI cannot be judged within its wait, leaving the pull request a draft with what remains under Outstanding.
+The stop a run takes when a cap is spent, when CI cannot be judged or settled, or when a review cycle cannot finish or converge, leaving the pull request a draft with what remains under Outstanding.
 _Avoid_: bail-out
 
 **CI settled**:
@@ -109,8 +111,16 @@ An in-scope review finding the run judges valid, whatever verdict word the revie
 _Avoid_: accepted, kept
 
 **Wrong**:
-An in-scope review finding the run judges invalid.
+An in-scope review finding the run judges invalid, whatever verdict word the reviewing skill used.
 _Avoid_: declined, dropped
+
+**Outstanding**:
+The section of the pull request description listing what the run leaves for the human: out-of-scope findings, findings the reviewers left as questions for the author or never decided, and what remained open when a cap stopped the run.
+_Avoid_: open items; not "follow-up", which is the issue raised for an out-of-scope finding
+
+**Out-of-scope finding**:
+A real review finding that reaches past the handoff document's acceptance criteria, recorded under Outstanding instead of fixed; a security finding in code that predates the diff is the exception, and is never written to GitHub.
+_Avoid_: scope creep
 
 #### Modes
 
@@ -122,7 +132,7 @@ _Avoid_: level, autonomy setting
 The mode with no human present: judgment calls are decided the reversible way and logged, and neither triage nor a phase boundary stops for review.
 
 **`semi`**:
-The mode where decisions are provisional and the run stops at triage and at each phase boundary with a batch of what it decided. Triage never recommends it.
+The mode where decisions are provisional and the run stops at triage and at each phase boundary with a batch of its decisions and what is outstanding. Triage never recommends it.
 
 **`hitl`**:
 The mode with the human present at triage, resolving every open question before implementation; after triage it runs like `afk`.
