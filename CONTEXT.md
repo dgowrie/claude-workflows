@@ -1,58 +1,70 @@
-# Handoff and pickup
+# claude-workflows
 
-The vocabulary of `/handoff` and `/pickup`: how one Claude Code session hands unfinished work to another, and how the receiving session drives it to a pull request a human can review.
+The shared vocabulary of this repository's skills and workflows, grouped by the area that coins each term. So far only `/handoff` and `/pickup` have entries.
 
 ## Language
 
-### Handoff and run
+### Handoff and pickup
+
+How one Claude Code session hands unfinished work to another, and how a run drives it to a pull request a human can review.
+
+#### Handoff and run
 
 **Handoff document**:
 A file that compacts one session into what another agent needs to continue its work.
 _Avoid_: handoff doc, handoff file, brief
 
 **Run**:
-One execution of `/pickup` against one handoff document, ending in a reviewed pull request or a stop.
-_Avoid_: session, job, pickup session
+One execution of `/pickup` against one handoff document, ending in a reviewed pull request or a stop the run cannot continue past; the `semi` and `hitl` stops for review are pauses inside it, continued by the human's reply.
+_Avoid_: job, pickup session; not "session", which is the Claude Code session a run executes in
 
 **Resume**:
-A run that finds the pull request an earlier run of the same handoff document opened and re-enters at the phase that pull request's description records.
+A run that finds its own open pull request citing the same handoff document, not yet marked done, and continues from the phase that pull request's description records.
 _Avoid_: restart, retry
 
 **Phase controller**:
-The written procedure in `skills/pickup/SKILL.md` that decides which phase runs next, enforces each phase's done condition and the caps, and says where a resume re-enters. It is prose a model follows, not a program.
+The part of the `/pickup` procedure that sequences a run's phases: which phase comes next, when each is done, where a resume re-enters, and when a cap stops the run.
 _Avoid_: orchestrator, runner
 
 **Preflight**:
-The script that checks a run's mechanical preconditions (tool access, tree and branch state, whether the run already has a pull request) and reports what blocks it.
+The script that reports what a run can establish mechanically, such as whether the handoff document is readable, the tree and branch state, and whether the run already has a pull request, including which of those block the run.
 _Avoid_: gate script, pre-check
 
-### Phases
+#### Phases
 
 **Phase**:
-One of the six numbered stages of a run: triage (0), branch (1), implement (2), validate (3), review cycle (4), hand back (5).
-_Avoid_: step, stage
+One of the six numbered parts of a run: triage (0), branch (1), implement (2), validate (3), review cycle (4), hand back (5).
+_Avoid_: stage; not "step", which is a numbered step inside a phase
 
 **Phase boundary**:
 The point where a phase's done condition is met and the next phase is about to start.
 _Avoid_: checkpoint, transition
 
 **Review cycle**:
-One bot review loop run to a clean result, then one adversarial review; when no bot reviewer is configured, the adversarial review alone. The bot loop's own rounds happen inside a cycle.
-_Avoid_: round, iteration
+One `/pr-review-bot-loop` run to a clean bot pass, then one `/pr-review-adversarial` pass; when the run establishes that no reviewer the bot loop can drive is configured, the adversarial pass alone. The bot loop's own rounds happen inside a cycle.
+_Avoid_: iteration; not "round", which names a fix round or a bot-loop round
 
 **Hand back**:
-The final phase, which turns a reviewed draft into a pull request ready for a human: CI confirmed, review guidance posted, marked ready, and a reviewer requested or their absence stated.
+The final phase, which turns a reviewed draft into a pull request ready for a human: CI settled before and after it is marked ready, the Decisions Log's `:notebook:` comments posted, a reviewer requested or their absence stated, and a summary printed.
 _Avoid_: handover, wrap-up
 
-### Triage
+#### Triage
 
 **Triage**:
-Phase 0: reading the handoff document, fixing a verification method for each acceptance criterion, classifying every open question, and recommending a mode.
+Phase 0: reading the handoff document, fixing a verification method for each acceptance criterion, classifying the task and every open question, and settling the mode.
 _Avoid_: assessment, intake
 
 **Triage file**:
-The local artifact a run writes as soon as preflight returns, recording the preflight result, classifications and blockers. It survives a run that never opens a pull request.
-_Avoid_: triage record, triage log
+The local record a run keeps of its triage and its stops: the preflight result, classifications, blockers, and any finding that must not reach GitHub. It survives a run that never opens a pull request.
+_Avoid_: triage log
+
+**Verification method**:
+How a run will prove an acceptance criterion, fixed at triage: automated, observed (the app driven for real), or visual, which is a gap left for the human rather than proof.
+_Avoid_: test plan
+
+**Unverified**:
+Anything the run could not prove, listed in the pull request description; this includes every criterion left at visual, and such a criterion never counts as met.
+_Avoid_: untested
 
 **Open question**:
 Something the handoff document leaves undecided. Each one is classed as a hard blocker or a judgment call.
@@ -60,20 +72,50 @@ _Avoid_: unknown, ambiguity
 
 **Judgment call**:
 An open question cheap enough to reverse that it is not a hard blocker; however it is resolved, by the run or by the human, the resolution is recorded in the Decisions Log.
-_Avoid_: decision point, soft decision
+_Avoid_: decision point, soft decision, fork
 
 **Hard blocker**:
 A condition that stops the run in every mode, which `--force` does not reach: an open question, a property of the task itself, or the state of its inputs or environment. Preflight reports some of them.
 _Avoid_: blocker (unqualified), showstopper
 
 **Decisions Log**:
-The table in a pull request description recording each judgment call and each review finding declined without a thread: what was chosen, what was rejected, why, and where in the diff it shows.
+The table in a pull request description recording each judgment call and each Wrong finding without a thread: what was chosen, what was rejected, why, and where in the diff it shows.
 _Avoid_: decision log, decision record
 
-### Modes
+#### Review and CI
+
+**Fix round**:
+One fix and its validation: local first, then CI once local is green. It counts against the same cap in whichever phase it happens.
+_Avoid_: attempt, round (unqualified)
+
+**Cap**:
+A limit on fix rounds or on review cycles, kept as a counter in the pull request description that only a human can lower.
+_Avoid_: quota
+
+**Cap path**:
+The stop a run takes when a cap is spent, or when CI cannot be judged within its wait, leaving the pull request a draft with what remains under Outstanding.
+_Avoid_: bail-out
+
+**CI settled**:
+The state of a pull request's head in which local validation is green and CI has either passed or, as the description records, run nothing that counts; Phase 3's done condition, which must hold again on the final head.
+_Avoid_: CI green, CI confirmed
+
+**Clean bot pass**:
+A bot review loop that ends because no finding it judges valid is left unresolved; a loop that merely reports clean, or that stops at its round limit, has not made one.
+_Avoid_: bot approval
+
+**Confirmed**:
+An in-scope review finding the run judges valid, whatever verdict word the reviewing skill used.
+_Avoid_: accepted, kept
+
+**Wrong**:
+An in-scope review finding the run judges invalid.
+_Avoid_: declined, dropped
+
+#### Modes
 
 **Mode**:
-How much a human takes part in a run: `afk`, `semi` or `hitl`, ordered by strictness `afk` < `semi` < `hitl`.
+How much a human takes part in a run: `afk`, `semi` or `hitl`. For the mode gate they are ordered `afk` < `semi` < `hitl`, by how much the human sees before implementation starts.
 _Avoid_: level, autonomy setting
 
 **`afk`**:
