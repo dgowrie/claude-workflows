@@ -419,7 +419,7 @@ own, so re-syncing the branches above it is a deliberate follow-up. Land the sta
 
 **Merge.** This loop ends at a readiness report and stops. Merge gating (authorization, base-ref
 checks, closing-keyword detection, telling "no checks configured" apart from "checks pending") is
-owned by `/pr-review`'s self-review mode, which calls this loop rather than the reverse.
+owned by `/pr-review`'s Self-review mode, which calls this loop rather than the reverse.
 
 **Finding validation.** Step 4 hands off to `/pr-review-adversarial` and consumes its verdicts.
 

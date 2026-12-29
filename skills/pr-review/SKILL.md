@@ -10,7 +10,9 @@ description: >
   understanding a PR before approving. Trigger phrases include: "review this PR", "look at this
   PR", "give me feedback on this PR", "help me review", "PR review", "check this pull request",
   "review with bots", "check bot feedback", "I want to approve but need to understand", "draft
-  review comments", or any message containing a github.com/*/pull/* URL.
+  review comments", or any message containing a github.com/*/pull/* URL. Also has a self-review
+  mode for your own PR ("get this PR ready", "self-review this PR"): it runs the bot loop and the
+  adversarial pass to a combined convergence, then a readiness report.
 ---
 
 # PR Review
@@ -30,8 +32,13 @@ Read the user's framing before you fetch anything:
 - **Understand-to-approve mode**: user says something like "I want to approve but need to understand
   this" or "help me formulate a review." Output: plain-English explanation of the changes, a
   concise risk/impact summary, a verification checklist, and a suggested approval comment.
+- **Self-review mode**: the PR is **yours** (`author.login` equals `gh api user --jq .login`) and
+  the user wants it driven to ready ("get this PR ready", "self-review this", "run the full
+  self-review"). This mode does not use Steps 2 through 9 directly; it hands the work to the
+  sibling skills and owns the loop between them. Go to Self-review mode below. On a peer PR, never
+  enter it: you cannot push the fixes.
 
-Both modes start with the same fetch + analysis steps. The output format differs.
+The first two modes start with the same fetch + analysis steps. The output format differs.
 
 ---
 
@@ -375,6 +382,225 @@ which violates the user's convention that they submit manually. See
 If the user wants something other than a batched draft review (for example, a standalone
 non-inline review comment, or an explicit approval), confirm the intent explicitly before
 taking any action that changes PR state.
+
+---
+
+## Self-review mode
+
+Owns the combined workflow for your own PR: it runs `/pr-review-bot-loop` and
+`/pr-review-adversarial` in turn, owns the stopping condition across both, and ends at a readiness
+report. Each sibling runs one loop or one pass and does not own convergence; the bot loop calls the
+adversarial skill only for its own step 4.
+
+The bot loop runs first on purpose: it is the cheap pass, and on code it competes on equal terms
+with the adversarial pass. The adversarial pass then runs against the head the bot loop settled, so
+the full pass never re-finds what the bot already caught. On a mostly-procedure diff the bot
+pass is low-yield (see the readiness report). Skipping it on such a diff is deferred; for now it
+still runs.
+
+This mode reuses mechanics that `/pickup` already specifies, and points at them instead of
+restating them. `~/.claude/skills/pickup/SKILL.md` is the reference for: the CI read and its wait
+budgets (Phase 3), the bot-configured probe and the skip evidence, the adversarial-table
+completeness rules, and the one-retry-then-stop handling of a failed dispatch (Phase 4). Where this
+section and that text disagree, stop and report the disagreement rather than picking one
+silently. The deliberate differences are listed under Differences from pickup.
+
+### Inputs
+
+| Input | Values | Default |
+| --- | --- | --- |
+| `pr` | PR URL or number | required |
+| `merge` | Land the PR after the report | off; also on when the PR carries the `afk:auto-merge` label |
+| `merge_method` | `squash`, `merge` or `rebase` | `squash` |
+| `max_cycles` | Hard backstop on bot-then-adversarial cycles | `3` |
+
+`poll`, `max_rounds` and `nit_rounds` belong to the bot loop; pass them through, do not redefine
+them. `max_rounds` applies per bot-loop invocation, so three cycles can spend up to three times it.
+
+The `afk:auto-merge` label is created and applied by the user. Never apply it yourself.
+
+### Authorization
+
+Invoking this mode authorizes it, for this run only and only on this PR, to do the following without
+asking again: push to its branch; request or re-request the automated reviewer; edit this PR's title
+and description; post thread replies and PR comments, including the comment that declines a
+threadless bot finding; comment on the issues that own deferred work; and re-run a cancelled CI run on this PR's own head,
+once per head. It is the explicit
+authorization that `/pr-review-bot-loop` and `/pr-review-batching` require for those actions. It
+authorizes nothing else outward-facing: no opening issues, no marking ready, no touching another PR.
+Merge needs its own opt-in (see Merge).
+
+### Preflight
+
+Before the first cycle, stop and report if any of these fail: the PR is `OPEN` and not from a fork;
+the current branch equals `headRefName`; the tree is clean; local `HEAD` equals `headRefOid`.
+
+### Probe the bot first
+
+Use the `/pickup` Phase 4 probe and its skip test, unchanged: a skip needs all three conditions it
+lists, an inconclusive probe is never a skip, and a request that shows as pending but never lands is
+a stalled bot, not a missing one. When the bot is skipped, record the evidence and run each cycle as
+the adversarial pass alone. That path is done when an adversarial pass needs no commit and CI is
+settled. It reports the bot pass as skipped, separately from its terminating state, and it never
+merges, attended or not.
+
+### Cycle
+
+1. **Bot loop.** Run `/pr-review-bot-loop` on the current head. Before it fixes, pushes or replies,
+   apply the Security exception below at its step 4, before any fix, push or reply. Pass it the full-gate requirement: its step 6
+   validation is the repo's whole CI-equivalent suite, not only typecheck.
+2. **Adversarial pass, full.** Run `/pr-review-adversarial` in `self` mode against the head the bot
+   loop settled, never its skip clause (a skill or rule file is not inert). Record the head SHA its
+   Phase 0 pinned (the pass SHA). Dispatch it as that skill specifies: Phase 1b and Phase 2 are
+   fresh-context `pr-code-reviewer` instances, so the review is not your own authorship-biased
+   read. The pass counts only with its Phase 3 table, the counts of candidates in and findings out,
+   and one adjudicated row per candidate; a missing table or an unadjudicated candidate is
+   re-dispatched once, then stops the run as `adversarial incomplete`. Fix the survivors
+   (regression test first), run the full validated gate, and push, applying the Security exception
+   below before any fix, push or reply.
+3. **Settle the push.** After every push, poll up to 60 seconds until `headRefOid` equals local
+   `HEAD`; stop as `head not settled` if it never does, since a lagging read would equal the pass
+   SHA by accident.
+4. **Compare and branch.** Re-query `headRefOid`. The first matching row wins. When the bot pass
+   is skipped, ignore the detector rows.
+
+   | Situation | Action |
+   | --- | --- |
+   | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push) | If it is not your local `HEAD`, stop and report; otherwise new cycle at step 1, both passes again |
+   | Detector at the pass SHA exits `3` | Retry once on the next poll, then stop as `bot detector failing` |
+   | Detector exits `2` (a description or title edit, or no review at head) | New cycle |
+   | Detector exits `1` with an undispositioned finding | New cycle |
+   | CI red | When the failure also reproduces on the default branch, stop as `CI red`; otherwise fix, then new cycle |
+   | CI pending | Wait, re-evaluate the table, and stop as `CI wait spent` only when the `/pickup` Phase 3 budget is spent |
+   | CI result unknown (a failed command, an unknown bucket) | Stop as `CI unknown` |
+   | Everything holds (see Converged) | Converged |
+
+   Each new cycle counts toward `max_cycles`. A bot request pending for 30 minutes, measured from
+   its `ReviewRequestedEvent`, stops the run as `bot request stalled`; tell the user to remove the
+   request or wait for it before re-running.
+
+### Converged
+
+Done only when, at the pass SHA (which is the current head), all of these hold:
+
+- The adversarial pass left no survivor needing a commit, and every survivor or decline is
+  dispositioned.
+- When the bot pass ran: the bot loop terminated with exit `0`, or with exit `1` whose findings are
+  all dispositioned (the bot loop's own Termination rule: no unresolved findings you judge valid).
+  When it was skipped, this bullet does not apply and the run's state is `converged, bot pass
+  skipped`.
+- CI is settled per `/pickup` Phase 3: green, or nothing ran for this head and that is recorded.
+
+Consume the bot loop's three-state result, never a boolean. **`not-applicable` is not converged**:
+it means the bot pass did not run on this head, which is neither "nothing new" nor "something new".
+Treating it as the former converges on an unreviewed head.
+
+"Nothing new" includes the suppressed block: a clean inline count with **undispositioned**
+suppressed or overview-body findings is not converged. A declined suppressed finding keeps the
+count non-zero at the same head, so a dispositioned decline does not block convergence.
+
+Stop at `max_cycles` or the bot loop's `max_rounds` regardless. Hitting either is a result to
+report, not a failure to retry. A run that converges on its last allowed cycle is `converged`.
+
+### Differences from pickup
+
+- **CI records:** CI state, "nothing ran" evidence and cancel re-run records go in the readiness
+  report or a PR comment, never the PR description. A description edit after the latest Copilot
+  request reads as exit `2` and would force an extra cycle.
+- **Security finding in the PR's own diff:** stop and ask (see Security exception), rather than fix.
+- **Stop states:** this section's terminating states, below, apply instead of pickup's cap path.
+- **Bot request limit:** the 30-minute stalled-request limit applies here too.
+
+### Dispositions and deferrals
+
+The detector does not read dispositions; you do, and exit `1` stays at `1` after a decline. Record
+each where the bot loop says: a thread reply when the finding has a thread, otherwise the fixing
+commit message or a PR comment declining it. A description or title fix is recorded by the edit
+itself, and only a decline carries over to a later review. For the adversarial pass, post a PR
+comment only for a real finding you chose not to fix. Refuted candidates and dismissed nits go in
+the readiness report, not on GitHub, and a finding its Phase 3 leaves as an open question to the
+author goes there too. Before posting a decline from a later cycle, match it against your earlier
+declines and the target-issue comments so a repeat is not posted twice.
+
+A finding rejected as "belongs to a later PR" is also logged on the issue or PR that owns that work
+(`gh issue comment`), with file and line, and with a pointer to where you declined it. The bot loop
+does not write to the target issue, so this step is yours. When no issue owns the work, put it in
+the readiness report instead; opening one is not authorized here.
+
+**Security exception.** A security finding in code that predates the diff is not written to GitHub
+at all: no reply, comment or issue. Stop and tell the user. A security finding in the PR's own diff
+also stops the run before any fix, push or reply: tell the user and continue only on their reply,
+with a neutral commit message when they say to fix it. This differs from `/pickup`, which fixes
+such a finding in place.
+
+### Readiness report
+
+Always emit one, whether or not merge is on:
+
+- Cycles run, the last reviewed head SHA and the current head (with any commits neither pass
+  reviewed), and the terminating state: `converged`, `max_cycles`, `max_rounds`,
+  `adversarial incomplete`, `bot detector failing`, `bot request stalled`, `CI red`,
+  `CI wait spent`, `CI unknown`, `head not settled`, `security stop`. Report "bot pass skipped"
+  separately.
+- CI state at that head.
+- Findings by pass, accepted, declined and deferred, **split by surface**: code against procedure
+  (`SKILL.md`, rule, agent definition, `README`, `CLAUDE.md`).
+- **What the bot pass is worth.** A clean bot round on a procedure-heavy diff is "no automated
+  objection", not evidence of review depth: the bot loop measured 1 procedure finding against 6
+  from the adversarial pass on the same diff, though part of that gap is prompt framing rather than
+  bot capability. Say which half of the diff the bot pass actually covered. If the procedure half
+  drew nothing from it, say so plainly.
+- Anything left for the human reviewer: unverified claims, open risks, deferrals and where they
+  were logged.
+
+### Merge
+
+Off by default. Opt in with `merge` or the `afk:auto-merge` label; both run **identical** checks.
+Never request human review on your own initiative; the report ends the workflow.
+
+Refuse, and say which check failed, when any of these fails (the bot loop deliberately leaves them
+to this mode). Unattended, a check that needs confirmation is a refusal: report it and stop.
+
+1. **Authorization.** `merge` was passed, or the label is present and its latest `LabeledEvent`
+   actor is you (`gh api user --jq .login`), and the PR is yours.
+2. **Terminating state.** It is `converged` and the bot pass ran, and `headRefOid` equals
+   the converged SHA. Any other state, or a head that moved since the report, refuses.
+3. **PR state.** State is `OPEN`, `isDraft` is false, `mergeable` is `MERGEABLE` and
+   `mergeStateStatus` is `CLEAN` (poll `UNKNOWN` within a short budget, then refuse), and
+   `baseRefName` equals the default branch, so a mid-stack PR is never landed out of order.
+   `reviewDecision` must not be `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. Refuse on any unresolved
+   thread from a human, and on any bot thread you have not replied to (paginate past 100). A bot
+   thread you dispositioned stays open and does not block: leaving it open is the bot loop's rule.
+   Refuse when the base uses a merge queue, read with GraphQL `Repository.mergeQueue` or
+   `PullRequest.isMergeQueueEnabled`; a failed query refuses.
+4. **Closing keywords.** Check the PR title, body, every commit message, `closingIssuesReferences`,
+   and the exact merge subject and body you will pass, per
+   `~/.claude/rules/github-closing-keywords.md`. A hit means merging closes that item: surface it,
+   and merge only with explicit confirmation that the close is intended.
+5. **Checks.** Read and classify them as `/pickup` Phase 3 does, including its `--json` read, its
+   treatment of the `no checks reported` message, `gh run list --commit`, and its 30-minute budget.
+   Merge needs at least one `pass`, nothing failing, pending, cancelled or unknown, and no required
+   check skipping (`gh pr checks <n> --required`, as `/pickup` does). "Nothing ran
+   for this head" (a path-filtered workflow legitimately runs nothing for some PRs) is reported and
+   needs explicit confirmation; never read it as passing.
+
+Merge with `gh pr merge <n> --match-head-commit <sha>`, the chosen `merge_method`, and for squash or
+merge an explicit `--subject` and `--body-file` holding the text you grepped. Never `--admin` or
+`--auto`. Afterwards require `state == MERGED` from `gh pr view`; anything else is a half-success
+to report, not to retry (see `~/.claude/rules/worktree-gotchas.md`).
+
+### Stacked PRs
+
+One workflow per PR, each in its own worktree on its own branch. Push only to the assigned branch;
+a fix in a lower PR does not propagate up the stack on its own, so re-syncing branches above it is
+a deliberate follow-up. Land bottom-up. Frame each run around its PR's goal and scope, so findings
+that belong to a sibling PR route to Dispositions and deferrals instead of being fixed here.
+
+### Not in this cut
+
+Skipping the bot pass on a mostly-procedure diff, and more generally routing findings to a pass by
+surface, is deferred. Every cycle runs both passes; the report's surface split is the data that
+decides whether routing is worth building.
 
 ---
 
