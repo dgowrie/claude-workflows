@@ -17,6 +17,7 @@ This repo contains reference material, learnings, and tools for working with Cla
 - `explorations/` — session notes and findings from investigating Claude Code behavior
 - `skills/` — skill drafts and development (before deploying to `~/.claude/skills/`)
 - `config/` — global `CLAUDE.md` and `rules/`, symlinked into `~/.claude/`
+- `CONTEXT.md` - the repository's glossary of skill and workflow terms
 
 ## Adding a new rule
 
