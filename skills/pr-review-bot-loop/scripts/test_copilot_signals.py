@@ -562,11 +562,6 @@ class ClassificationTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
 
-    def test_unrecognised_prose_body_requires_triage(self):
-        """No overview marker and no details block: a layout this parser cannot read."""
-        self.assertVerdict([review(HEAD, body="Something went wrong on our side.")],
-                           signals.TRIAGE_REQUIRED)
-
     def test_empty_body_at_head_stays_clean(self):
         for body in ("", None, "  \n"):
             with self.subTest(body=body):
@@ -576,6 +571,31 @@ class ClassificationTests(unittest.TestCase):
         """Findings that exist are never discarded because the body also refuses."""
         body = "Copilot was unable to review this pull request."
         self.assertVerdict([review(HEAD, inline=1, body=body)], signals.TRIAGE_REQUIRED)
+
+    def test_prose_mentioning_the_refusal_phrase_is_not_a_refusal(self):
+        """Only the notice at the start of the body is the refusal; prose that quotes it is not."""
+        body = 'The new dialog says "unable to review" even after a successful submission.'
+        code, out = self.verdict([review(HEAD, body=body)])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertNotIn("refusal notice", out)
+
+    def test_details_tag_fragment_is_not_a_known_layout(self):
+        body = "Something went wrong while rendering `<details>`"
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_unrecognised_body_is_never_read_as_reviewed(self):
+        """Exit 1 means findings to triage; a body with none is not a review at all."""
+        code, out = self.verdict([review(HEAD, body="Something went wrong on our side.")])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("not a recognised review", out)
+
+    def test_refusal_with_an_empty_suppressed_block_requires_triage(self):
+        body = "Copilot was unable to review this pull request.\n\n" + SUPPRESSED_EMPTY
+        self.assertVerdict([review(HEAD, body=body)], signals.TRIAGE_REQUIRED)
+
+    def test_unrecognised_body_with_inline_comments_requires_triage(self):
+        self.assertVerdict([review(HEAD, inline=1, body="Something went wrong.")],
+                           signals.TRIAGE_REQUIRED)
 
     def test_overview_known_clean_headline_is_clean(self):
         self.assertVerdict([review(HEAD, body=OVERVIEW_CLEAN)], signals.CLEAN)

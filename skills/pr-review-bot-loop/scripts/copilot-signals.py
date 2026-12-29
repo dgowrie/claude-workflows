@@ -366,27 +366,33 @@ class Overview:
         self.reasons = reasons
 
 
-REFUSAL = re.compile(r"\bunable to review\b", re.IGNORECASE)
-# Layouts of a real review that carry no overview marker: a `<details>` block, or
-# the older "## Pull request overview" summary (a clean one has a table, no block).
-KNOWN_BODY_LAYOUT = re.compile(r"<details\b|^#+\s*Pull request overview\b",
-                               re.IGNORECASE | re.MULTILINE)
+# The notice is the whole body's opening, so prose that merely quotes the phrase is
+# an unrecognised body, not a refusal.
+REFUSAL = re.compile(r"copilot was unable to review\b", re.IGNORECASE)
+# The older "## Pull request overview" summary: a clean one has a table and no block.
+OLD_OVERVIEW_HEADING = re.compile(r"^#+\s*Pull request overview\b",
+                                  re.IGNORECASE | re.MULTILINE)
 
 
 def classify_unreviewed_body(body):
     """Say whether a review body with no overview marker shows the bot reviewed nothing.
 
     Returns None for an empty body (a clean review with nothing to say), for an
-    overview-marker body, and for any body in a known layout, which the other
-    parses already read; a real review that merely quotes "unable to review" is
-    therefore not a refusal. Of the rest, "refusal" is the bot's own "unable to
-    review" notice (a quota or error refusal posts a COMMENTED review at head) and
-    "unrecognised" is any other text. Either one read as clean is a silent zero.
+    overview-marker body, and for a body in a known older layout (a complete
+    `<details>` block or the old overview heading), which the other parses read.
+    Of the rest, "refusal" is the bot's own notice at the start of the body (a
+    quota or error refusal posts a COMMENTED review at head) and "unrecognised" is
+    any other text. A refusal is checked before layouts, so a notice followed by a
+    block is still a refusal. Either one read as clean is a silent zero.
     """
     text = body.strip()
-    if not text or OVERVIEW_MARKER.search(text) or KNOWN_BODY_LAYOUT.search(text):
+    if not text or OVERVIEW_MARKER.search(text):
         return None
-    return "refusal" if REFUSAL.search(text) else "unrecognised"
+    if REFUSAL.match(text):
+        return "refusal"
+    if DETAILS_BLOCK.search(text) or OLD_OVERVIEW_HEADING.search(text):
+        return None
+    return "unrecognised"
 
 
 def _strip_emoji_prefix(heading):
@@ -722,18 +728,27 @@ def main():
               "Nothing is pending: re-request.")
         return NOT_APPLICABLE
     inline, count, labels, parsed, undeclared, overview_reasons, body_kind = at_head
-    # A refusal posts a COMMENTED review at head, so every other signal reads it as
-    # a review that found nothing. Findings that exist still win (inline or parsed
-    # ones fall through to triage); with none, the head was never reviewed.
-    if body_kind == "refusal" and not (inline or parsed or labels):
-        print(f"\nNOT APPLICABLE: Copilot did not review the head; the review at head "
-              f"is a refusal notice (for example a quota limit), not a verdict. This is "
-              f"neither a clean pass nor a skip: report it, and re-request only if the "
-              f"cause may have cleared.")
+    # A refusal or unrecognised body is not a review of the head: every other signal
+    # reads it as one that found nothing. With nothing posted or withheld there is
+    # nothing to triage, so the head counts as unreviewed (never exit 1, which the
+    # loop can treat as triaged and finish on). Any inline comment or suppressed
+    # block, even one declaring zero, means the body is not what it appears: triage.
+    if body_kind and not (inline or parsed or labels):
+        if body_kind == "refusal":
+            print("\nNOT APPLICABLE: Copilot did not review the head; the review at head "
+                  "is a refusal notice (for example a quota limit), not a verdict. This is "
+                  "neither a clean pass nor a skip: report it, and re-request only if the "
+                  "cause may have cleared.")
+        else:
+            print("\nNOT APPLICABLE: the review body at head is not a recognised review "
+                  "and carries no findings, so Copilot may not have reviewed the head. "
+                  "Read the body; report it, and re-request only if the cause may have "
+                  "cleared.")
         return NOT_APPLICABLE
-    if body_kind == "unrecognised":
+    if body_kind:
         overview_reasons = overview_reasons + [
-            "the review body matches no known layout and may not be a review; read it"]
+            f"the review body is a {body_kind} yet carries findings or a suppressed "
+            "block; read it"]
     # Every review on the head commit prints as AT HEAD, including one a later
     # review superseded, so the verdict names the review it was computed from.
     decided_by = f"review {at_head_submitted or NO_SUBMIT_TIME}"
