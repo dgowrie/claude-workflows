@@ -547,6 +547,36 @@ class ClassificationTests(unittest.TestCase):
         self.assertVerdict(
             [review(OLD, body=SUPPRESSED_TWO), review(HEAD)], signals.CLEAN)
 
+    def test_quota_refusal_at_head_is_not_clean(self):
+        """A review that reviewed nothing must never read as a clean bot pass."""
+        body = ("Copilot was unable to review this pull request because the user who "
+                "requested the review has insufficient remaining quota.")
+        code, out = self.verdict([review(HEAD, body=body)])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("did not review", out)
+        self.assertNotIn("CLEAN", out)
+
+    def test_refusal_wording_variants_are_not_clean(self):
+        for body in ("Copilot was unable to review this pull request.",
+                     "  copilot was UNABLE to review this pull request: error.  "):
+            with self.subTest(body=body):
+                self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_unrecognised_prose_body_requires_triage(self):
+        """No overview marker and no details block: a layout this parser cannot read."""
+        self.assertVerdict([review(HEAD, body="Something went wrong on our side.")],
+                           signals.TRIAGE_REQUIRED)
+
+    def test_empty_body_at_head_stays_clean(self):
+        for body in ("", None, "  \n"):
+            with self.subTest(body=body):
+                self.assertVerdict([review(HEAD, body=body)], signals.CLEAN)
+
+    def test_refusal_with_inline_comments_still_requires_triage(self):
+        """Findings that exist are never discarded because the body also refuses."""
+        body = "Copilot was unable to review this pull request."
+        self.assertVerdict([review(HEAD, inline=1, body=body)], signals.TRIAGE_REQUIRED)
+
     def test_overview_known_clean_headline_is_clean(self):
         self.assertVerdict([review(HEAD, body=OVERVIEW_CLEAN)], signals.CLEAN)
 

@@ -366,6 +366,29 @@ class Overview:
         self.reasons = reasons
 
 
+REFUSAL = re.compile(r"\bunable to review\b", re.IGNORECASE)
+# Layouts of a real review that carry no overview marker: a `<details>` block, or
+# the older "## Pull request overview" summary (a clean one has a table, no block).
+KNOWN_BODY_LAYOUT = re.compile(r"<details\b|^#+\s*Pull request overview\b",
+                               re.IGNORECASE | re.MULTILINE)
+
+
+def classify_unreviewed_body(body):
+    """Say whether a review body with no overview marker shows the bot reviewed nothing.
+
+    Returns None for an empty body (a clean review with nothing to say), for an
+    overview-marker body, and for any body in a known layout, which the other
+    parses already read; a real review that merely quotes "unable to review" is
+    therefore not a refusal. Of the rest, "refusal" is the bot's own "unable to
+    review" notice (a quota or error refusal posts a COMMENTED review at head) and
+    "unrecognised" is any other text. Either one read as clean is a silent zero.
+    """
+    text = body.strip()
+    if not text or OVERVIEW_MARKER.search(text) or KNOWN_BODY_LAYOUT.search(text):
+        return None
+    return "refusal" if REFUSAL.search(text) else "unrecognised"
+
+
 def _strip_emoji_prefix(heading):
     return re.sub(r"^[^\w]+", "", heading).strip()
 
@@ -597,6 +620,7 @@ def main():
         count, findings, labels, undeclared = parse_suppressed(review["body"] or "")
         inline = review["comments"]["totalCount"]
         overview = parse_overview(review["body"] or "", inline)
+        body_kind = classify_unreviewed_body(review["body"] or "")
         where = "AT HEAD" if oid == head else f"at {oid[:7] if oid else 'unknown'}"
         if not labels:
             shown = "none"
@@ -631,7 +655,7 @@ def main():
         submitted = review["submittedAt"] or ""
         if oid == head and submitted >= at_head_submitted:
             at_head = (inline, count, labels, len(findings), undeclared,
-                       overview.reasons if overview else [])
+                       overview.reasons if overview else [], body_kind)
             at_head_submitted = submitted
 
     # Only the review at head decides the loop. A historical review's suppressed
@@ -697,7 +721,19 @@ def main():
               f"not before {bound}, so the review at head may not have read that change. "
               "Nothing is pending: re-request.")
         return NOT_APPLICABLE
-    inline, count, labels, parsed, undeclared, overview_reasons = at_head
+    inline, count, labels, parsed, undeclared, overview_reasons, body_kind = at_head
+    # A refusal posts a COMMENTED review at head, so every other signal reads it as
+    # a review that found nothing. Findings that exist still win (inline or parsed
+    # ones fall through to triage); with none, the head was never reviewed.
+    if body_kind == "refusal" and not (inline or parsed or labels):
+        print(f"\nNOT APPLICABLE: Copilot did not review the head; the review at head "
+              f"is a refusal notice (for example a quota limit), not a verdict. This is "
+              f"neither a clean pass nor a skip: report it, and re-request only if the "
+              f"cause may have cleared.")
+        return NOT_APPLICABLE
+    if body_kind == "unrecognised":
+        overview_reasons = overview_reasons + [
+            "the review body matches no known layout and may not be a review; read it"]
     # Every review on the head commit prints as AT HEAD, including one a later
     # review superseded, so the verdict names the review it was computed from.
     decided_by = f"review {at_head_submitted or NO_SUBMIT_TIME}"
