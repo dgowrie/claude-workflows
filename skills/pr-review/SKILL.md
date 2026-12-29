@@ -522,10 +522,11 @@ the readiness report, not on GitHub, and a finding its Phase 3 leaves as an open
 author goes there too. Before posting a decline from a later cycle, match it against your earlier
 declines and the target-issue comments so a repeat is not posted twice.
 
-A finding rejected as "belongs to a later PR" is also logged on the issue or PR that owns that work
+A finding rejected as "belongs to a later PR" is also logged on the issue that owns that work
 (`gh issue comment`), with file and line, and with a pointer to where you declined it. The bot loop
-does not write to the target issue, so this step is yours. When no issue owns the work, put it in
-the readiness report instead; opening one is not authorized here.
+does not write to the target issue, so this step is yours. When no issue owns the work, including
+when the work is only another PR with no issue, put it in the readiness report instead; opening an
+issue or commenting on another PR is not authorized here.
 
 **Security exception.** A security finding in code that predates the diff is not written to GitHub
 at all: no reply, comment or issue. Stop and tell the user. A security finding in the PR's own diff
