@@ -580,10 +580,12 @@ to this mode). Unattended, a check that needs confirmation is a refusal: report 
    and merge only with explicit confirmation that the close is intended.
 5. **Checks.** Read and classify them as `/pickup` Phase 3 does, including its `--json` read, its
    treatment of the `no checks reported` message, `gh run list --commit`, and its 30-minute budget.
-   Merge needs at least one `pass`, nothing failing, pending, cancelled or unknown, and no required
-   check skipping (`gh pr checks <n> --required`, as `/pickup` does). "Nothing ran
-   for this head" (a path-filtered workflow legitimately runs nothing for some PRs) is reported and
-   needs explicit confirmation; never read it as passing.
+   Merge needs nothing failing, pending, cancelled or unknown, no required check skipping
+   (`gh pr checks <n> --required`, as `/pickup` does), and at least one `pass`. The one exception
+   to "at least one `pass`" is "nothing ran for this head" (a path-filtered workflow legitimately
+   runs nothing for some PRs): report it, and an attended run may proceed only after explicit
+   confirmation, which waives the `pass` requirement for that head alone. An unattended run
+   refuses. Never read "nothing ran" as passing.
 
 Merge with `gh pr merge <n> --match-head-commit <sha>`, the chosen `merge_method`, and for squash or
 merge an explicit `--subject` and `--body-file` holding the text you grepped. Never `--admin` or
