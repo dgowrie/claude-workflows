@@ -323,7 +323,10 @@ Each round:
    nothing. A request repeated at once meets the same refusal until the cause clears. Re-request
    at most once, and only when the cause may have cleared; otherwise stop and report that no bot
    reviewed the head. It is neither clean nor a reason to keep polling, and only a later real
-   review ends it. Triage any findings it carries, but never go to Termination on it.
+   review ends it. On an exit `1` with such a reason, finish steps 4 to 7 first (triage, fix, validate, push, reply),
+   then apply this rule to the resulting head: check for a pending request before spending the
+   retry, so it is not used on the commit about to be replaced. Never go to Termination on it. An
+   unrecognised body means the head is unverified, not proven unreviewed; report it that way.
 
    **Generic rule.** On any other exit `2`, re-request unless the `pending` line shows a request
    (anything but `pending none`). A request already in flight means wait, not re-request; that
