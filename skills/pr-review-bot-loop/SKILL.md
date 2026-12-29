@@ -308,24 +308,28 @@ Each round:
 
    On `1`, triage the findings of the review the verdict line names, and only those **not already
    dispositioned**; another review on the same commit is superseded. If every one of them is
-   dispositioned, go to Termination. A fix record (a commit message, or the description or title
+   dispositioned, go to Termination, except when the verdict's reason names a refusal or
+   unrecognised body: apply the refusal rule in step 2 first. A fix record (a commit message, or the description or title
    edit itself) disposes of a finding only for reviews submitted before it: when a later review
    raises the finding again, triage it as new. Only a decline carries over. Exit `1` is
    computed from what the review says, not from what you did about it, so declining a finding
    leaves it at `1` forever; without this clause the loop re-triages the same findings until
    `max_rounds`.
-2. **On exit `2`, re-request unless the `pending` line shows a request** (anything but `pending
-   none`). A request already in flight means wait, not re-request; that gate is what keeps you off
-   the double-request trap. Exit `2` already encodes "no current review at head", so there is no
-   separate new-commit or request-time condition to check, and the entry case of a PR the bot has
-   never seen qualifies.
+2. **Apply the refusal rule first, then the generic rule.**
 
-   One exit `2` is different: a verdict that says Copilot did not review the head (a refusal
-   notice, such as a quota limit) or that the body is not a recognised review. The review is there
-   but reviewed nothing, so a request repeated at once meets the same refusal until the cause
-   clears. Re-request at most once, and only when the cause may have cleared; otherwise stop and
-   report that no bot reviewed the head. It is neither clean nor a reason to keep polling, and a
-   later real review is what ends it.
+   **Refusal rule.** A verdict that says Copilot did not review the head (a refusal notice, such
+   as a quota limit) or that the body is not a recognised review, as exit `2` or as an exit `1`
+   whose reason names a refusal or unrecognised body, means the review is there but reviewed
+   nothing. A request repeated at once meets the same refusal until the cause clears. Re-request
+   at most once, and only when the cause may have cleared; otherwise stop and report that no bot
+   reviewed the head. It is neither clean nor a reason to keep polling, and only a later real
+   review ends it. Triage any findings it carries, but never go to Termination on it.
+
+   **Generic rule.** On any other exit `2`, re-request unless the `pending` line shows a request
+   (anything but `pending none`). A request already in flight means wait, not re-request; that
+   gate is what keeps you off the double-request trap. Exit `2` already encodes "no current review
+   at head", so there is no separate new-commit or request-time condition to check, and the entry
+   case of a PR the bot has never seen qualifies.
 3. **Wait** before polling again. Under `/loop` dynamic mode, use `ScheduleWakeup` at `poll`.
    Otherwise run the poll as a background shell command; foreground `sleep` is blocked in this
    harness. Conclude nothing from the wait itself. A poll that only waits still counts as a round
