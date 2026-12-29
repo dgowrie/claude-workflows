@@ -319,6 +319,13 @@ Each round:
    the double-request trap. Exit `2` already encodes "no current review at head", so there is no
    separate new-commit or request-time condition to check, and the entry case of a PR the bot has
    never seen qualifies.
+
+   One exit `2` is different: a verdict that says Copilot did not review the head (a refusal
+   notice, such as a quota limit) or that the body is not a recognised review. The review is there
+   but reviewed nothing, so a request repeated at once meets the same refusal until the cause
+   clears. Re-request at most once, and only when the cause may have cleared; otherwise stop and
+   report that no bot reviewed the head. It is neither clean nor a reason to keep polling, and a
+   later real review is what ends it.
 3. **Wait** before polling again. Under `/loop` dynamic mode, use `ScheduleWakeup` at `poll`.
    Otherwise run the poll as a background shell command; foreground `sleep` is blocked in this
    harness. Conclude nothing from the wait itself. A poll that only waits still counts as a round

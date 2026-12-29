@@ -370,7 +370,7 @@ class Overview:
 # an unrecognised body, not a refusal.
 REFUSAL = re.compile(r"copilot was unable to review\b", re.IGNORECASE)
 # The older "## Pull request overview" summary: a clean one has a table and no block.
-OLD_OVERVIEW_HEADING = re.compile(r"^#+\s*Pull request overview\b",
+OLD_OVERVIEW_HEADING = re.compile(r"^#+\s*Pull request overview\s*$",
                                   re.IGNORECASE | re.MULTILINE)
 
 
@@ -732,8 +732,9 @@ def main():
     # reads it as one that found nothing. With nothing posted or withheld there is
     # nothing to triage, so the head counts as unreviewed (never exit 1, which the
     # loop can treat as triaged and finish on). Any inline comment or suppressed
-    # block, even one declaring zero, means the body is not what it appears: triage.
-    if body_kind and not (inline or parsed or labels):
+    # block that declares findings (a block declaring zero has nothing to triage) means
+    # the body is not what it appears: triage.
+    if body_kind and not (inline or parsed or undeclared or (labels and count)):
         if body_kind == "refusal":
             print("\nNOT APPLICABLE: Copilot did not review the head; the review at head "
                   "is a refusal notice (for example a quota limit), not a verdict. This is "

@@ -589,9 +589,18 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(code, signals.NOT_APPLICABLE)
         self.assertIn("not a recognised review", out)
 
-    def test_refusal_with_an_empty_suppressed_block_requires_triage(self):
+    def test_refusal_with_an_empty_suppressed_block_is_not_applicable(self):
+        """Nothing to triage, so exit 1 would let a loop finish on an unreviewed head."""
         body = "Copilot was unable to review this pull request.\n\n" + SUPPRESSED_EMPTY
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_refusal_with_a_nonzero_suppressed_block_requires_triage(self):
+        body = "Copilot was unable to review this pull request.\n\n" + SUPPRESSED_TWO
         self.assertVerdict([review(HEAD, body=body)], signals.TRIAGE_REQUIRED)
+
+    def test_overview_heading_with_trailing_text_is_not_a_known_layout(self):
+        body = "## Pull request overview unavailable\n\nSomething went wrong."
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
 
     def test_unrecognised_body_with_inline_comments_requires_triage(self):
         self.assertVerdict([review(HEAD, inline=1, body="Something went wrong.")],
