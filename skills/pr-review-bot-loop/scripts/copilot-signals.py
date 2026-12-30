@@ -747,13 +747,12 @@ def main():
         if body_kind == "refusal":
             print("\nNOT APPLICABLE: Copilot did not review the head; the review at head "
                   "is a refusal notice (for example a quota limit), not a verdict. This is "
-                  "neither a clean pass nor a skip: report it, and re-request only if the "
-                  "cause may have cleared.")
+                  "neither a clean pass nor a skip: report it. A retry does not clear its "
+                  "cause, so do not re-request on it.")
         else:
             print("\nNOT APPLICABLE: the review body at head is not a recognised review "
                   "and carries no findings, so Copilot may not have reviewed the head. "
-                  "Read the body; report it, and re-request only if the cause may have "
-                  "cleared.")
+                  "Read the body and report it; do not re-request on it.")
         return NOT_APPLICABLE
     if body_kind:
         overview_reasons = overview_reasons + [
