@@ -677,6 +677,15 @@ def main():
                   "re-review on push, so this is silent abandonment, not clean. "
                   "Nothing is pending: re-request.")
         return NOT_APPLICABLE
+    # The freshness checks below return before the body is classified, and a stale or
+    # edited-after review would then read as an ordinary "re-request". Name a refusal
+    # or unrecognised body first, so no path hides that the head was never reviewed.
+    if at_head[6] == "refusal":
+        print("\nNOTE: the review body at head is a refusal notice (for example a quota "
+              "limit): no bot reviewed the head, and a retry does not clear its cause.")
+    elif at_head[6] == "unrecognised":
+        print("\nNOTE: the review body at head is not a recognised review: the head is "
+              "unverified, not proven unreviewed.")
     # A re-request with no push leaves the previous review at head. It answers an
     # earlier request, so its verdict is not the one being waited for. The pending
     # flag and the request timeline are separate surfaces, and the review counts

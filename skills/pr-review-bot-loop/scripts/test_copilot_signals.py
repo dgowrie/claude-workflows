@@ -606,6 +606,26 @@ class ClassificationTests(unittest.TestCase):
         self.assertVerdict([review(HEAD, inline=1, body="Something went wrong.")],
                            signals.TRIAGE_REQUIRED)
 
+    def test_refusal_is_named_even_when_an_edit_makes_the_review_stale(self):
+        """A description edit after the request returns exit 2 early; the refusal must still show."""
+        body = "Copilot was unable to review this pull request."
+        code, out = self.verdict([review(HEAD, body=body)],
+                                 requested=["2026-01-01T00:00:00Z"],
+                                 edited="2026-01-02T00:00:00Z")
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("NOTE: the review body at head is a refusal", out)
+
+    def test_unrecognised_body_is_named_even_when_the_review_is_stale(self):
+        code, out = self.verdict([review(HEAD, body="Something went wrong.")],
+                                 requested=["2026-01-01T00:00:00Z"],
+                                 edited="2026-01-02T00:00:00Z")
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("NOTE: the review body at head is not a recognised review", out)
+
+    def test_ordinary_review_prints_no_refusal_note(self):
+        _, out = self.verdict([review(HEAD)])
+        self.assertNotIn("NOTE:", out)
+
     def test_overview_known_clean_headline_is_clean(self):
         self.assertVerdict([review(HEAD, body=OVERVIEW_CLEAN)], signals.CLEAN)
 
