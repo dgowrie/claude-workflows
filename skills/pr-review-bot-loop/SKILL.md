@@ -322,7 +322,8 @@ Each round:
    is not a recognised review. The review is there but reviewed nothing, and a retry does not
    clear its cause. Never re-request on it, on any exit, and never go to Termination on it. On an
    exit `1`, finish steps 4 to 7 first (triage, fix, validate, push, reply), skipping any request
-   step 5 would make; then, if the `pending` line shows a request, go to step 3 and wait for that
+   step 5 would make; then run the detector once more and decide on that fresh output, since the
+   head may have moved or a replacement review may have landed; if the `pending` line shows a request, go to step 3 and wait for that
    replacement without sending another. With none pending, stop and report that no bot reviewed the
    head, so a person can clear the cause, request a new review, and rerun. An unrecognised body means the head is unverified, not proven unreviewed;
    report it that way. A later real review, from a rerun, is what ends it.
