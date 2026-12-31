@@ -308,17 +308,31 @@ Each round:
 
    On `1`, triage the findings of the review the verdict line names, and only those **not already
    dispositioned**; another review on the same commit is superseded. If every one of them is
-   dispositioned, go to Termination. A fix record (a commit message, or the description or title
+   dispositioned, go to Termination, except when the detector printed a `NOTE:` for a refusal or
+   unrecognised body: apply the refusal rule in step 2 first. A fix record (a commit message, or the description or title
    edit itself) disposes of a finding only for reviews submitted before it: when a later review
    raises the finding again, triage it as new. Only a decline carries over. Exit `1` is
    computed from what the review says, not from what you did about it, so declining a finding
    leaves it at `1` forever; without this clause the loop re-triages the same findings until
    `max_rounds`.
-2. **On exit `2`, re-request unless the `pending` line shows a request** (anything but `pending
-   none`). A request already in flight means wait, not re-request; that gate is what keeps you off
-   the double-request trap. Exit `2` already encodes "no current review at head", so there is no
-   separate new-commit or request-time condition to check, and the entry case of a PR the bot has
-   never seen qualifies.
+2. **Apply the refusal rule first, then the generic rule.**
+
+   **Refusal rule.** The detector prints a `NOTE:` line, and its verdict says Copilot did not
+   review the head, when the review body at head is a refusal notice (such as a quota limit) or
+   is not a recognised review. The review is there but reviewed nothing, and a retry does not
+   clear its cause. Never re-request on it, on any exit, and never go to Termination on it. On an
+   exit `1`, finish steps 4 to 7 first (triage, fix, validate, push, reply), skipping any request
+   step 5 would make; then run the detector once more and decide on that fresh output, since the
+   head may have moved or a replacement review may have landed; if the `pending` line shows a request, go to step 3 and wait for that
+   replacement without sending another. With none pending, stop and report that no bot reviewed the
+   head, so a person can clear the cause, request a new review, and rerun. An unrecognised body means the head is unverified, not proven unreviewed;
+   report it that way. A later real review, from a rerun, is what ends it.
+
+   **Generic rule.** On any other exit `2`, re-request unless the `pending` line shows a request
+   (anything but `pending none`). A request already in flight means wait, not re-request; that
+   gate is what keeps you off the double-request trap. Exit `2` already encodes "no current review
+   at head", so there is no separate new-commit or request-time condition to check, and the entry
+   case of a PR the bot has never seen qualifies.
 3. **Wait** before polling again. Under `/loop` dynamic mode, use `ScheduleWakeup` at `poll`.
    Otherwise run the poll as a background shell command; foreground `sleep` is blocked in this
    harness. Conclude nothing from the wait itself. A poll that only waits still counts as a round
@@ -332,7 +346,7 @@ Each round:
    and do not re-request for them: the detector reads an edit at or after the latest Copilot
    request (or the review itself, with no request event) as exit `2`, so step 2 re-requests behind
    its pending gate, after any push. Only a commit-free fix the detector cannot see, in a round that
-   will not push, needs a request here: once, after all of the round's edits, as its own command,
+   will not push, and not under the refusal rule, needs a request here: once, after all of the round's edits, as its own command,
    after a fresh detector run prints `pending none`.
 6. **Validate, then push.** If the package manager launcher fails on an engine mismatch, run the
    underlying tools directly (`npx tsc --build`, `npx vitest run`, `npx eslint . --max-warnings=0`);
