@@ -449,7 +449,9 @@ A review the author submitted does not stop the run, since authors use their own
 notes. A failed read stops the run: an empty result from a failed read is not "no reviews".
 
 Every push in the run, including the bot loop's, is `git push <remote> HEAD:refs/heads/<headRefName>`:
-never forced, never bare.
+never forced, never bare. A human can start reviewing during a long run, so repeat the human-review
+read, paginated and with the same rules, immediately before every push; stop as `human review
+started` on a non-author human review or a failed read, and push nothing.
 
 ### Probe the bot first
 
@@ -576,9 +578,10 @@ Always emit one, whether or not merge is on:
 - Cycles run, the last reviewed head SHA and the current head (with any commits neither pass
   reviewed), and the terminating state: `converged`, `max_cycles`, `max_rounds`,
   `adversarial incomplete`, `bot detector failing`, `bot pass failed`, `bot request stalled`,
-  `CI red`, `CI wait spent`, `CI unknown`, `head not settled`, `head moved externally`,
-  `local gate red`, `preflight failed`, `reference conflict`, `security stop`, or
-  `stopped: <reason>` for any other stop. Report "bot pass skipped" separately.
+  `human review started`, `CI red`, `CI wait spent`, `CI unknown`, `head not settled`,
+  `head moved externally`, `local gate red`, `preflight failed`, `reference conflict`,
+  `security stop`, or `stopped: <reason>` for any other stop. Report "bot pass skipped"
+  separately.
 - CI state at that head.
 - Findings by pass, accepted, declined and deferred, **split by surface**: code against procedure
   (`SKILL.md`, rule, agent definition, `README`, `CLAUDE.md`).
