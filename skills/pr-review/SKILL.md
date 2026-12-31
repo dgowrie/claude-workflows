@@ -398,6 +398,10 @@ the full pass never re-finds what the bot already caught. On a mostly-procedure 
 pass is low-yield (see the readiness report). Skipping it on such a diff is deferred; for now it
 still runs.
 
+The mode is meant for a PR before human review: push a draft, run both passes to convergence, then
+the author marks it ready and requests review. It never marks a PR ready or requests review itself,
+and it is not re-run once human review has begun.
+
 This mode reuses mechanics that `/pickup` already specifies, and points at them instead of
 restating them. `~/.claude/skills/pickup/SKILL.md` is the reference for: the CI read and its wait
 budgets (Phase 3), the bot-configured probe and the skip evidence, the adversarial-table
@@ -437,7 +441,11 @@ own opt-in (see Merge).
 Before the first cycle, stop and report as `preflight failed` if any of these fail: the PR is `OPEN`
 and not from a fork; the current branch is `headRefName`, or its upstream is `<remote>/<headRefName>`
 on the PR's repository (a worktree branch usually has a different name); the tree is clean; local
-`HEAD` equals `headRefOid`.
+`HEAD` equals `headRefOid`; and no review has been submitted by anyone other than the PR author.
+Read every review (paginate), compare each review's author login with the PR author's, and tell a
+bot from a human by the API account type, never the name. A dismissed review still counts. A review
+the author submitted does not stop the run, since authors use their own review comments as notes. A
+failed read stops the run: an empty result from a failed read is not "no reviews".
 
 Every push in the run, including the bot loop's, is `git push <remote> HEAD:refs/heads/<headRefName>`:
 never forced, never bare.
@@ -519,11 +527,12 @@ report, not a failure to retry. A run that converges on its last allowed cycle i
 - **Records:** CI state, bot-skip evidence and "nothing ran" evidence go in the readiness report or
   a PR comment, never the PR description. A description edit after the latest Copilot request reads
   as exit `2` and would force an extra cycle. A cancel re-run needs no record: before re-running,
-  read `gh run view <id> --json attempt`; above 1 means this head's re-run is spent, so count it
-  as red, and a failed read is `CI unknown`.
-- **Pushes:** this mode pushes to a ready PR; pickup stops pushing once a PR is no longer a draft.
-  Whether that covers a PR a human has already reviewed is not decided here (assumed allowed;
-  the user should confirm).
+  read `gh run list --commit <sha> --json databaseId,attempt` for every run on this head; an
+  `attempt` above 1 on any of them means this head's one re-run is spent, so count the cancelled
+  run as red, and a failed read is `CI unknown`. `attempt` belongs to one run, so the check must
+  cover all of the head's runs, not only the one being re-run.
+- **Pushes:** pickup stops pushing once a PR is no longer a draft. This mode pushes to a draft or a
+  ready PR, but stops at preflight when a human other than the author has reviewed it.
 - **Merge:** this mode can merge when opted in; pickup never does.
 - **Security finding in the PR's own diff:** stop and ask (see Security exception), rather than fix.
 - **Stop states:** this section's terminating states, below, apply instead of pickup's cap path.
