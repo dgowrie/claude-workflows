@@ -531,10 +531,11 @@ report, not a failure to retry. A run that converges on its last allowed cycle i
 - **Records:** CI state, bot-skip evidence and "nothing ran" evidence go in the readiness report or
   a PR comment, never the PR description. A description edit after the latest Copilot request reads
   as exit `2` and would force an extra cycle. A cancel re-run needs no record: before re-running,
-  read `gh run list --commit <sha> --json databaseId,attempt` for every run on this head; an
-  `attempt` above 1 on any of them means this head's one re-run is spent, so count the cancelled
-  run as red, and a failed read is `CI unknown`. `attempt` belongs to one run, so the check must
-  cover all of the head's runs, not only the one being re-run.
+  read `gh run list --commit <sha> --limit 100 --json databaseId,attempt` for every run on this
+  head; an `attempt` above 1 on any of them means this head's one re-run is spent, so count the
+  cancelled run as red. A failed read, or a result that fills the limit (the page may have cut off
+  an earlier re-run), is `CI unknown`. `attempt` belongs to one run, so the check must cover all of
+  the head's runs, not only the one being re-run.
 - **Pushes:** pickup stops pushing once a PR is no longer a draft. This mode pushes to a draft or a
   ready PR, but stops at preflight when a human other than the author has reviewed it.
 - **Merge:** this mode can merge when opted in; pickup never does.
