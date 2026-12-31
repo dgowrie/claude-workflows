@@ -443,8 +443,10 @@ own opt-in (see Merge).
 
 Before the first cycle, stop and report as `preflight failed` if any of these fail: the PR is `OPEN`
 and not from a fork; the current branch is `headRefName`, or its upstream is `<remote>/<headRefName>`
-on the PR's repository (a worktree branch usually has a different name); the tree is clean; local
-`HEAD` equals `headRefOid`; and no human other than the PR author has submitted a review. Read
+(a worktree branch usually has a different name); every fetch and push URL of that `<remote>`
+(`git remote get-url --all` and `--push --all`) resolves to the PR's repository, under either
+alternative, so no push can land on a fork; the tree is clean; local `HEAD` equals `headRefOid`; and
+no human other than the PR author has submitted a review. Read
 every review (paginate), compare each review's author login with the PR author's, and tell a bot
 from a human by the API account type, never the name. Bot reviews never stop the run: the mode
 consumes them, and a re-run after its first run finds them. A dismissed human review still counts.
