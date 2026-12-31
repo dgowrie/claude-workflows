@@ -612,9 +612,11 @@ nor the label counts as that confirmation.
    `baseRefName` equals the default branch, so a mid-stack PR is never landed out of order.
    `reviewDecision` must not be `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. Refuse on any unresolved
    thread a human opened, your own included, except one you opened whose first comment starts with
-   `:notebook:` and that no other human has replied to; and on any bot thread you have not replied
-   to (paginate past 100). A bot thread you dispositioned stays open and does not block: leaving it
-   open is the bot loop's rule. Refuse when the base uses a merge queue, read with GraphQL
+   `:notebook:` and that no other human has replied to; and on any bot thread whose last
+   comment is not yours, which covers one you never answered and one a bot added to after your reply
+   (a later bot comment is a new finding, and the final detector read covers Copilot only; paginate
+   past 100). A bot thread whose last comment is your disposition stays open and does not block:
+   leaving it open is the bot loop's rule. Refuse when the base uses a merge queue, read with GraphQL
    `Repository.mergeQueue` or `PullRequest.isMergeQueueEnabled`; a failed query refuses.
 4. **Human objections.** Refuse on any conversation comment, non-empty review body or thread reply
    from a human that is newer than the authorization and was not posted by this run. The
