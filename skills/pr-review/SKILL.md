@@ -474,7 +474,8 @@ new cycle starts at step 1.
    loop settled, never its skip clause (a skill or rule file is not inert). Record the head SHA its
    Phase 0 pinned (the pass SHA). It must equal your local `HEAD`: Phase 0 pins whatever the remote
    head is, so if someone else pushed, the pin silently moves to their commit while your local
-   validation covers yours. On a mismatch, stop as `head moved externally` and fix nothing.
+   validation covers yours. On a mismatch, stop as `head moved externally` and fix nothing. Record
+   `baseRefName` with the pass SHA: the diff under review depends on the base as well as the head.
    Dispatch it as that skill specifies: Phase 1b and Phase 2 are fresh-context `pr-code-reviewer`
    instances, so the review is not your own authorship-biased read. The pass counts only with its
    Phase 3 table, the counts of candidates in and findings out, and one adjudicated row per
@@ -490,7 +491,7 @@ new cycle starts at step 1.
 
    | Situation | Action |
    | --- | --- |
-   | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push) | If it is not your local `HEAD`, stop as `head moved externally`; otherwise new cycle at step 1, both passes again |
+   | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push), or `baseRefName` differs from the one recorded with it (a retarget adds commits nobody reviewed) | If the head is not your local `HEAD`, stop as `head moved externally`; otherwise new cycle at step 1, both passes again |
    | Detector at the pass SHA exits `3` | Retry once on the next poll, then stop as `bot detector failing` |
    | Detector exits `2` (a description or title edit, or no review at head) | New cycle |
    | Detector exits `1` with an undispositioned finding | New cycle |
@@ -605,8 +606,9 @@ nor the label counts as that confirmation.
 
 1. **Authorization.** `merge` was passed, or the label is present and its latest `LabeledEvent`
    actor is you (`gh api user --jq .login`), and the PR is yours.
-2. **Terminating state.** It is `converged` and the bot pass ran, and `headRefOid` equals
-   the converged SHA. Any other state, or a head that moved since the report, refuses.
+2. **Terminating state.** It is `converged` and the bot pass ran, `headRefOid` equals the
+   converged SHA, and `baseRefName` equals the base recorded with it. Any other state, or a head
+   or base that moved since the report, refuses.
 3. **PR state.** State is `OPEN`, `isDraft` is false, `mergeable` is `MERGEABLE` and
    `mergeStateStatus` is `CLEAN` (poll `UNKNOWN` within a short budget, then refuse), and
    `baseRefName` equals the default branch, so a mid-stack PR is never landed out of order.
