@@ -441,11 +441,12 @@ own opt-in (see Merge).
 Before the first cycle, stop and report as `preflight failed` if any of these fail: the PR is `OPEN`
 and not from a fork; the current branch is `headRefName`, or its upstream is `<remote>/<headRefName>`
 on the PR's repository (a worktree branch usually has a different name); the tree is clean; local
-`HEAD` equals `headRefOid`; and no review has been submitted by anyone other than the PR author.
-Read every review (paginate), compare each review's author login with the PR author's, and tell a
-bot from a human by the API account type, never the name. A dismissed review still counts. A review
-the author submitted does not stop the run, since authors use their own review comments as notes. A
-failed read stops the run: an empty result from a failed read is not "no reviews".
+`HEAD` equals `headRefOid`; and no human other than the PR author has submitted a review. Read
+every review (paginate), compare each review's author login with the PR author's, and tell a bot
+from a human by the API account type, never the name. Bot reviews never stop the run: the mode
+consumes them, and a re-run after its first run finds them. A dismissed human review still counts.
+A review the author submitted does not stop the run, since authors use their own review comments as
+notes. A failed read stops the run: an empty result from a failed read is not "no reviews".
 
 Every push in the run, including the bot loop's, is `git push <remote> HEAD:refs/heads/<headRefName>`:
 never forced, never bare.
@@ -469,14 +470,16 @@ new cycle starts at step 1.
    re-request that fails twice stops the run as `bot pass failed`.
 2. **Adversarial pass, full.** Run `/pr-review-adversarial` in `self` mode against the head the bot
    loop settled, never its skip clause (a skill or rule file is not inert). Record the head SHA its
-   Phase 0 pinned (the pass SHA). Dispatch it as that skill specifies: Phase 1b and Phase 2 are
-   fresh-context `pr-code-reviewer` instances, so the review is not your own authorship-biased
-   read. The pass counts only with its Phase 3 table, the counts of candidates in and findings out,
-   and one adjudicated row per candidate; a missing table or an unadjudicated candidate is
-   re-dispatched once, then stops the run as `adversarial incomplete`. Fix the survivors
-   (regression test first), run the full validated gate, and push, applying the Security exception
-   below before any fix, push or reply. Three failed rounds of the local gate stop the run as
-   `local gate red`.
+   Phase 0 pinned (the pass SHA). It must equal your local `HEAD`: Phase 0 pins whatever the remote
+   head is, so if someone else pushed, the pin silently moves to their commit while your local
+   validation covers yours. On a mismatch, stop as `head moved externally` and fix nothing.
+   Dispatch it as that skill specifies: Phase 1b and Phase 2 are fresh-context `pr-code-reviewer`
+   instances, so the review is not your own authorship-biased read. The pass counts only with its
+   Phase 3 table, the counts of candidates in and findings out, and one adjudicated row per
+   candidate; a missing table or an unadjudicated candidate is re-dispatched once, then stops the
+   run as `adversarial incomplete`. Fix the survivors (regression test first), run the full
+   validated gate, and push, applying the Security exception below before any fix, push or reply.
+   Three failed rounds of the local gate stop the run as `local gate red`.
 3. **Settle the push.** After every push, poll up to 60 seconds until `headRefOid` equals local
    `HEAD`; stop as `head not settled` if it never does, since a lagging read would equal the pass
    SHA by accident.
@@ -501,7 +504,8 @@ new cycle starts at step 1.
 
 ### Converged
 
-Done only when, at the pass SHA (which is the current head), all of these hold:
+Done only when, at the pass SHA (which is both the current remote head and your local `HEAD`), all
+of these hold:
 
 - The adversarial pass left no survivor needing a commit, and every survivor or decline is
   dispositioned.
