@@ -547,6 +547,85 @@ class ClassificationTests(unittest.TestCase):
         self.assertVerdict(
             [review(OLD, body=SUPPRESSED_TWO), review(HEAD)], signals.CLEAN)
 
+    def test_quota_refusal_at_head_is_not_clean(self):
+        """A review that reviewed nothing must never read as a clean bot pass."""
+        body = ("Copilot was unable to review this pull request because the user who "
+                "requested the review has insufficient remaining quota.")
+        code, out = self.verdict([review(HEAD, body=body)])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("did not review", out)
+        self.assertNotIn("CLEAN", out)
+
+    def test_refusal_wording_variants_are_not_clean(self):
+        for body in ("Copilot was unable to review this pull request.",
+                     "  copilot was UNABLE to review this pull request: error.  "):
+            with self.subTest(body=body):
+                self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_empty_body_at_head_stays_clean(self):
+        for body in ("", None, "  \n"):
+            with self.subTest(body=body):
+                self.assertVerdict([review(HEAD, body=body)], signals.CLEAN)
+
+    def test_refusal_with_inline_comments_still_requires_triage(self):
+        """Findings that exist are never discarded because the body also refuses."""
+        body = "Copilot was unable to review this pull request."
+        self.assertVerdict([review(HEAD, inline=1, body=body)], signals.TRIAGE_REQUIRED)
+
+    def test_prose_mentioning_the_refusal_phrase_is_not_a_refusal(self):
+        """Only the notice at the start of the body is the refusal; prose that quotes it is not."""
+        body = 'The new dialog says "unable to review" even after a successful submission.'
+        code, out = self.verdict([review(HEAD, body=body)])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertNotIn("refusal notice", out)
+
+    def test_details_tag_fragment_is_not_a_known_layout(self):
+        body = "Something went wrong while rendering `<details>`"
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_unrecognised_body_is_never_read_as_reviewed(self):
+        """Exit 1 means findings to triage; a body with none is not a review at all."""
+        code, out = self.verdict([review(HEAD, body="Something went wrong on our side.")])
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("not a recognised review", out)
+
+    def test_refusal_with_an_empty_suppressed_block_is_not_applicable(self):
+        """Nothing to triage, so exit 1 would let a loop finish on an unreviewed head."""
+        body = "Copilot was unable to review this pull request.\n\n" + SUPPRESSED_EMPTY
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_refusal_with_a_nonzero_suppressed_block_requires_triage(self):
+        body = "Copilot was unable to review this pull request.\n\n" + SUPPRESSED_TWO
+        self.assertVerdict([review(HEAD, body=body)], signals.TRIAGE_REQUIRED)
+
+    def test_overview_heading_with_trailing_text_is_not_a_known_layout(self):
+        body = "## Pull request overview unavailable\n\nSomething went wrong."
+        self.assertVerdict([review(HEAD, body=body)], signals.NOT_APPLICABLE)
+
+    def test_unrecognised_body_with_inline_comments_requires_triage(self):
+        self.assertVerdict([review(HEAD, inline=1, body="Something went wrong.")],
+                           signals.TRIAGE_REQUIRED)
+
+    def test_refusal_is_named_even_when_an_edit_makes_the_review_stale(self):
+        """A description edit after the request returns exit 2 early; the refusal must still show."""
+        body = "Copilot was unable to review this pull request."
+        code, out = self.verdict([review(HEAD, body=body)],
+                                 requested=[BEFORE_REVIEW], edited=AFTER_REVIEW)
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("description or title changed", out)
+        self.assertIn("NOTE: the review body at head is a refusal", out)
+
+    def test_unrecognised_body_is_named_even_when_the_review_is_stale(self):
+        code, out = self.verdict([review(HEAD, body="Something went wrong.")],
+                                 requested=[BEFORE_REVIEW], edited=AFTER_REVIEW)
+        self.assertEqual(code, signals.NOT_APPLICABLE)
+        self.assertIn("description or title changed", out)
+        self.assertIn("NOTE: the review body at head is not a recognised review", out)
+
+    def test_ordinary_review_prints_no_refusal_note(self):
+        _, out = self.verdict([review(HEAD)])
+        self.assertNotIn("NOTE:", out)
+
     def test_overview_known_clean_headline_is_clean(self):
         self.assertVerdict([review(HEAD, body=OVERVIEW_CLEAN)], signals.CLEAN)
 

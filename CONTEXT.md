@@ -103,7 +103,7 @@ The state of a pull request's head in which local validation is green and CI has
 _Avoid_: CI green, CI confirmed
 
 **Clean bot pass**:
-A bot review loop that ends because no finding it judges valid is left unresolved; a loop that merely reports clean, or that stops at its round limit, has not made one.
+A bot review loop that ends because the bot reviewed the head and no finding it judges valid is left unresolved; a loop that merely reports clean, that stops at its round limit, or that ends on a head the bot refused or failed to review, has not made one.
 _Avoid_: bot approval
 
 **Confirmed**:
