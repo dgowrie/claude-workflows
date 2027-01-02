@@ -475,8 +475,22 @@ new cycle starts at step 1.
 
 ### Cycle
 
-At the start of every cycle, bot pass skipped or not, record `baseRefName`. If it differs from the
+At the start of every cycle, bot pass skipped or not, record the base. If it differs from the
 previous cycle's, treat it as a retarget (see below the table).
+
+The base is `baseRefName` and its merge base, since in a stack a rebase or force-push of the lower
+branch changes this PR's diff without changing the name. Record the merge base with `baseRefName`
+wherever the base is recorded, where `<sha>` is the head it is recorded with:
+
+```bash
+gh api 'repos/{owner}/{repo}/compare/<baseRefName>...<sha>' --jq .merge_base_commit.sha
+```
+
+At each comparison, recompute it for that same `<sha>`, so a fix round that merges the base in is
+not mistaken for a base change. A different name or a different merge base is a retarget everywhere
+this section says so, including the re-request below the table. Use the server-side compare, not a
+local `git merge-base`: against an unfetched `origin/<base>` it gives a stale answer that reads as
+unchanged. Retry a failed read once, then stop as `stopped: merge base read failed`.
 
 1. **Bot loop.** Run `/pr-review-bot-loop` on the current head. Apply the Security exception below
    at its step 4, before any fix, push or reply. Pass it the full-gate requirement: its step 6
@@ -492,9 +506,10 @@ previous cycle's, treat it as a retarget (see below the table).
    Phase 0 pinned (the pass SHA). It must equal your local `HEAD`: Phase 0 pins whatever the remote
    head is, so if someone else pushed, the pin silently moves to their commit while your local
    validation covers yours. On a mismatch, stop as `head moved externally` and fix nothing. Compare
-   `baseRefName` with the one recorded at the start of this cycle before dispatching; a mismatch
-   starts a new cycle (see below the table). Keep the recorded `baseRefName` with the pass SHA: the
-   diff under review depends on the base as well as the head.
+   the base with the one recorded at the start of this cycle before dispatching; a mismatch starts
+   a new cycle (see below the table). Keep the recorded base, and the SHA its merge base was
+   computed for, alongside the pass SHA: the diff under review depends on the base as well as the
+   head.
    Dispatch it as that skill specifies: Phase 1b and Phase 2 are fresh-context `pr-code-reviewer`
    instances, so the review is not your own authorship-biased read. The pass counts only with its
    Phase 3 table, the counts of candidates in and findings out, and one adjudicated row per
@@ -504,12 +519,14 @@ previous cycle's, treat it as a retarget (see below the table).
 3. **Settle the push.** After every push, poll up to 60 seconds until `headRefOid` equals local
    `HEAD`; stop as `head not settled` if it never does, since a lagging read would equal the pass
    SHA by accident.
-4. **Compare and branch.** Re-query `headRefOid`. The first matching row wins. When the bot pass
-   is skipped and the re-read above confirmed it, ignore the detector rows.
+4. **Compare and branch.** Re-query `headRefOid` and `baseRefName` in one read, and recompute the
+   merge base, every time the table is evaluated, including each re-evaluation after a CI wait. The
+   first matching row wins. When the bot pass is skipped and the re-read above confirmed it, ignore
+   the detector rows.
 
    | Situation | Action |
    | --- | --- |
-   | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push), or `baseRefName` differs from the one recorded with it (a retarget adds commits nobody reviewed) | If the head is not your local `HEAD`, stop as `head moved externally`; otherwise new cycle at step 1, both passes again |
+   | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push), or the base (name or merge base) differs from the one recorded with it (a retarget adds commits nobody reviewed) | If the head is not your local `HEAD`, stop as `head moved externally`; otherwise new cycle at step 1, both passes again |
    | Detector at the pass SHA exits `3` | Retry once on the next poll, then stop as `bot detector failing` |
    | Detector prints a `NOTE:` with `pending none`, and no finding is undispositioned | Stop as `bot did not review head` |
    | Detector exits `2` (a description or title edit, or no review at head) | New cycle |
@@ -523,13 +540,16 @@ previous cycle's, treat it as a retarget (see below the table).
 
    Each new cycle counts toward `max_cycles`. The detector does not see a base change, so after a
    retarget with no new push, and unless the bot pass is skipped, read the detector: if it prints a
-   `NOTE:`, do not re-request (step 1 stops the run, or waits on a pending request); otherwise make
-   one Copilot re-request (if a request is already pending, let it land first, then re-request) and
-   read it again; the new request makes the old review read as exit `2`. A bot request pending for
-   30 minutes, measured from its `ReviewRequestedEvent`, stops the run as `bot request stalled`;
-   tell the user to remove the request or wait for it before re-running. When the bot loop ends at
-   `max_rounds` with a request still pending, report `max_rounds`, the request's age and the same
-   advice.
+   `NOTE:`, do not re-request (step 1 stops the run, or waits on a pending request); otherwise
+   re-request Copilot (if a request is already pending, let it land first, then re-request) and read
+   it again. The request registered only if the `pending` line shows it or the `requested` time is
+   later than before; the command's exit status is not evidence. Only then does the old review stop
+   counting. If neither holds, try the REST fallback and read again, then once more one `poll` later;
+   if it still has not registered, stop as `bot pass failed`, since the detector would return the
+   verdict from before the retarget. A bot request pending for 30 minutes, measured from its
+   `ReviewRequestedEvent`, stops the run as `bot request stalled`; tell the user to remove the
+   request or wait for it before re-running. When the bot loop ends at `max_rounds` with a request
+   still pending, report `max_rounds`, the request's age and the same advice.
 
 ### Converged
 
