@@ -431,9 +431,8 @@ own, so re-syncing the branches above it is a deliberate follow-up. Land the sta
 
 ## Out of scope
 
-**Merge.** This loop ends at a readiness report and stops. Merge gating (authorization, base-ref
-checks, closing-keyword detection, telling "no checks configured" apart from "checks pending") is
-owned by `/pr-review`'s self-review mode, which calls this loop rather than the reverse.
+**Merge.** This loop ends at a readiness report and stops. Neither it nor `/pr-review`'s Self-review
+mode merges; an unattended merge gate is tracked in #228.
 
 **Finding validation.** Step 4 hands off to `/pr-review-adversarial` and consumes its verdicts.
 
