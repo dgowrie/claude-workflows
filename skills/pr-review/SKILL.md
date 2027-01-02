@@ -417,14 +417,10 @@ does not apply here.
 | Input | Values | Default |
 | --- | --- | --- |
 | `pr` | PR URL or number | required |
-| `merge` | Land the PR after the report | off; also on when the PR carries the `afk:auto-merge` label |
-| `merge_method` | `squash`, `merge` or `rebase` | `squash` |
 | `max_cycles` | Hard backstop on bot-then-adversarial cycles | `3` |
 
 `poll`, `max_rounds` and `nit_rounds` belong to the bot loop; pass them through, do not redefine
 them. `max_rounds` applies per bot-loop invocation, so three cycles can spend up to three times it.
-
-The `afk:auto-merge` label is created and applied by the user. Never apply it yourself.
 
 ### Authorization
 
@@ -436,8 +432,7 @@ description; post thread replies and PR comments, including the comment that dec
 threadless bot finding; comment on the issues that own deferred work; and re-run a
 cancelled CI run on this PR's own head, once per head. It is the explicit authorization that
 `/pr-review-bot-loop` and `/pr-review-batching` require for those actions. It authorizes nothing
-else outward-facing: no opening issues, no marking ready, no touching another PR. Merge needs its
-own opt-in (see Merge).
+else outward-facing: no opening issues, no marking ready, no merging, no touching another PR.
 
 ### Preflight
 
@@ -461,13 +456,6 @@ read, paginated and with the same rules, at the start of each cycle and immediat
 push; stop as `human review started` on a non-author human review or a failed read, and push
 nothing. Pushes are the gated action because they change the code under a reviewer; finish the
 replies for a push already made, so its threads are not left without a disposition.
-
-When merge is opted in, also read the draft state, `baseRefName`, `reviewDecision`, review
-requests, merge queue, the label's latest actor and any closing keywords, and report "as things
-stand, merge would refuse: ..." (a failed read is "could not check"). This is advisory: it never
-stops the run, waives a check or asks for a confirmation. The mode never marks the PR ready, so on a
-draft the author must do that before the merge checks run; where a human approval is required,
-expect an unattended merge to refuse.
 
 ### Probe the bot first
 
@@ -566,7 +554,6 @@ report, not a failure to retry. A run that converges on its last allowed cycle i
   the head's runs, not only the one being re-run.
 - **Pushes:** pickup stops pushing once a PR is no longer a draft. This mode pushes to a draft or a
   ready PR, but stops at preflight when a human other than the author has reviewed it.
-- **Merge:** this mode can merge when opted in; pickup never does.
 - **Security finding in the PR's own diff:** stop and ask (see Security exception), rather than fix.
 - **Stop states:** this section's terminating states, below, apply instead of pickup's cap path.
 - **Bot request limit:** the 30-minute stalled-request limit applies here too.
@@ -603,13 +590,13 @@ The run continues once the user clears a named finding (path and claim: continue
 this session, or names it when invoking a later run. Record the clear in the readiness report only,
 never on GitHub. A cleared finding then counts as dispositioned for the bot loop's step 1, the
 compare table and Converged, and stays cleared for the same path and claim in later reviews while
-the code it names is unchanged; otherwise stop again. It always refuses merge (check 5), so the
-user merges by hand. An instruction to fix is not a clear: for a finding in the PR's own diff, fix
-it and, when it has a thread, post the usual `:zap: <hash>` reply with nothing about the issue.
+the code it names is unchanged; otherwise stop again. An instruction to fix is not a clear: for a
+finding in the PR's own diff, fix it and, when it has a thread, post the usual `:zap: <hash>` reply
+with nothing about the issue.
 
 ### Readiness report
 
-Always emit one, whether or not merge is on:
+Always emit one:
 
 - Cycles run, the last reviewed head SHA and the current head (with any commits neither pass
   reviewed), and the terminating state: `converged`, `max_cycles`, `max_rounds`,
@@ -631,78 +618,10 @@ Always emit one, whether or not merge is on:
 
 ### Merge
 
-Off by default. Opt in with `merge` or the `afk:auto-merge` label; both run **identical** checks.
-Never request human review on your own initiative; the report ends the workflow.
+This mode does not merge, and it never requests human review on its own initiative: the readiness
+report ends the workflow, and the author marks the PR ready and merges.
 
-Refuse, and say which check failed, when any of these fails (the bot loop deliberately leaves them
-to this mode). A check that needs confirmation is a refusal: report it and stop. If the user then
-confirms that specific check in this session, re-run all the checks and continue. Only these can
-be confirmed: the listed ids in check 4 (the author's own included), the keyword hits in check 6,
-and "nothing ran" in check 7. Every other refusal stands until the state it read changes. Neither
-`merge` nor the label counts as that confirmation.
-
-1. **Authorization.** `merge` was passed, or the label is present and its latest `LabeledEvent`
-   actor is you (`gh api user --jq .login`), and the PR is yours.
-2. **Terminating state.** It is `converged` and the bot pass ran, `headRefOid` equals the
-   converged SHA, and `baseRefName` equals the base recorded with it. Any other state, or a head
-   or base that moved since the report, refuses.
-3. **PR state.** State is `OPEN`, `isDraft` is false, `mergeable` is `MERGEABLE` and
-   `mergeStateStatus` is `CLEAN` (poll `UNKNOWN` within a short budget, then refuse), and
-   `baseRefName` equals the default branch, so a mid-stack PR is never landed out of order.
-   `reviewDecision` must not be `CHANGES_REQUESTED` or `REVIEW_REQUIRED`. Refuse on any unresolved
-   thread a human opened, your own included, except one you opened whose first comment starts with
-   `:notebook:` and that no other human has replied to; and on any bot thread, resolved or not, with
-   no disposition of yours, or with a later bot comment this run has neither dispositioned nor
-   recorded as raising nothing new (the final detector read covers Copilot only; paginate past
-   100). A bot thread whose last comment is your disposition, or a recorded acknowledgement after
-   it, stays open and does not block: leaving it open is the bot loop's rule. Refuse while any human
-   or team review request is outstanding, or the read fails. Refuse when the base uses a merge queue,
-   read with GraphQL `Repository.mergeQueue` or `PullRequest.isMergeQueueEnabled`; a failed query
-   refuses.
-4. **Human objections.** Refuse on any conversation comment, non-empty review body or thread reply
-   that this run did not post, from a human other than the author, whatever its age, until the user
-   confirms the listed ids. From the author, refuse only when it is newer than the authorization.
-   The authorization time is the invocation time when `merge` was passed, or the latest
-   `LabeledEvent` when the label is present and that event's actor is you (check 1's condition);
-   the later wins when both count. A label that fails that condition never sets it. Record the
-   ids of everything this run
-   posts. Replies from an earlier run count too, because a `:zap:` prefix is also typed by hand: the
-   refusal lists the ids, and the remedy is for the user to remove and re-apply the label (never
-   touch it yourself) or invoke with `merge`. Tell bots from humans by the API account type, never
-   the name. Paginate; a failed read refuses.
-5. **Open doubts.** Refuse when the report holds any of: a finding left as a question to the
-   author; an unadjudicated finding; a finding judged real at blocking or should-fix that was
-   neither fixed nor deferred to an owning issue; a deferred blocking finding; an open risk or
-   unverified claim about this PR's own behavior; a security finding the user cleared without a fix,
-   whatever its verdict, severity or thread. These do not refuse, unless they also match an item
-   above: refuted findings, any nit (dismissed, declined or deferred, logged or not), should-fix
-   deferrals logged on an owning issue, and the standing statement of what the bot pass covered.
-6. **Closing keywords.** Check the PR title, body, every commit message, `closingIssuesReferences`,
-   and the exact merge subject and body you will pass, per
-   `~/.claude/rules/github-closing-keywords.md`. A hit in the title, body, `closingIssuesReferences`
-   or merge text means merging closes that item: surface it, and merge only after the confirmation
-   described above that the close is intended. On squash, a hit only in a branch commit message
-   should not close anything, because the explicit subject and body replace it; it still needs
-   confirmation, deliberately.
-7. **Checks.** Read and classify them as `/pickup` Phase 3 does, including its `--json` read, its
-   treatment of the `no checks reported` message, `gh run list --commit`, and its 30-minute budget.
-   Merge needs nothing failing, pending, cancelled or unknown, no required check skipping
-   (`gh pr checks <n> --required`, as `/pickup` does), and at least one `pass`. The one exception
-   to "at least one `pass`" is "nothing ran for this head" (a path-filtered workflow legitimately
-   runs nothing for some PRs): report it, and proceed only after the confirmation described above,
-   which waives the `pass` requirement for that head alone. Never read "nothing ran" as passing.
-
-Immediately before the merge command, do one final pass with no waiting: re-read checks 1 to 7 and
-run the detector once. Refuse if any check fails now, or if the detector exits `2` or `3`, or exits
-`1` with an undispositioned finding. A confirmation given earlier stands only while what it covered
-is unchanged (the same head, the same listed comment ids, the same keyword hits, the same "nothing
-ran" result); otherwise refuse, and do not ask again.
-
-Merge with `gh pr merge <n> --match-head-commit <sha>`, the chosen `merge_method`, and for squash or
-merge an explicit `--subject` and `--body-file` holding the text you grepped. For squash, end the
-subject with ` (#<n>)`, as GitHub's default does. Never `--admin` or `--auto`. Afterwards require
-`state == MERGED` from `gh pr view`; anything else is a half-success to report, not to retry (see
-`~/.claude/rules/worktree-gotchas.md`).
+<!-- TODO: add an unattended merge gate once a measured run exercises it (#228) -->
 
 ### Stacked PRs
 
