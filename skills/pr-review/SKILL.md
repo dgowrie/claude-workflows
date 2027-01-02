@@ -448,13 +448,18 @@ every review (paginate), compare each review's author login with the PR author's
 from a human by the API account type, never the name. Bot reviews never stop the run: the mode
 consumes them, and a re-run after its first run finds them. A dismissed human review still counts.
 A review the author submitted does not stop the run, since authors use their own review comments as
-notes. A failed read stops the run: an empty result from a failed read is not "no reviews".
+notes. A read that fails twice fails preflight: an empty result from a failed read is not "no
+reviews".
 
 Every push in the run, including the bot loop's, is `git push <remote> HEAD:refs/heads/<headRefName>`:
 never forced, never bare. A human can start reviewing during a long run, so repeat the human-review
 read, paginated and with the same rules, at the start of each cycle and immediately before every
-push; stop as `human review started` on a non-author human review or a failed read, and push
-nothing. Pushes are the gated action because they change the code under a reviewer; finish the
+push; stop as `human review started` on a non-author human review. Retry a failed read once; if it
+fails again, stop as `stopped: review read failed`. Push nothing after either stop, and list any
+unpushed commits in the report. Each push follows a green full local gate, wherever it comes from
+(the bot loop, step 2 or a CI fix); three consecutive failed gate rounds before the same push stop
+the run as `local gate red`, and a regression test that is meant to fail first does not count.
+Pushes are the gated action because they change the code under a reviewer; finish the
 replies for a push already made, so its threads are not left without a disposition.
 
 ### Probe the bot first
@@ -462,35 +467,40 @@ replies for a push already made, so its threads are not left without a dispositi
 Use the `/pickup` Phase 4 probe and its skip test, unchanged: a skip needs all three conditions it
 lists, an inconclusive probe is never a skip, and a request that shows as pending but never lands is
 a stalled bot, not a missing one. When the bot is skipped, record the evidence and run each cycle as
-the adversarial pass alone. That path is done when an adversarial pass needs no commit and CI is
-settled. It reports the bot pass as skipped, separately from its terminating state, and it never
-merges. Re-read the detector (no new request) at the start of each cycle and once more before
+the adversarial pass alone. That path converges under the same conditions as Converged, whose bot
+bullet does not apply; the report lists the bot pass as skipped, separately from its terminating
+state. Re-read the detector (no new request) at the start of each cycle and once more before
 declaring `converged`: if a Copilot review or a pending request has appeared, the skip ends and a
 new cycle starts at step 1.
 
 ### Cycle
 
-1. **Bot loop.** Record `baseRefName`, then run `/pr-review-bot-loop` on the current head. Apply the
-   Security exception below at its step 4, before any fix, push or reply. Pass it the full-gate
-   requirement: its step 6 validation is the repo's whole CI-equivalent suite, not only typecheck. A
-   bot-loop dispatch or re-request that fails twice stops the run as `bot pass failed`. A bot loop
-   that hits `max_rounds` without meeting its own Termination condition stops the run as
-   `max_rounds`; do not start step 2. One that meets it on its last round continues.
+At the start of every cycle, bot pass skipped or not, record `baseRefName`. If it differs from the
+previous cycle's, treat it as a retarget (see below the table).
+
+1. **Bot loop.** Run `/pr-review-bot-loop` on the current head. Apply the Security exception below
+   at its step 4, before any fix, push or reply. Pass it the full-gate requirement: its step 6
+   validation is the repo's whole CI-equivalent suite, not only typecheck. A bot-loop dispatch or
+   re-request that fails twice stops the run as `bot pass failed`. A bot loop that hits `max_rounds`
+   without meeting its own Termination condition stops the run as `max_rounds`; do not start step 2.
+   One that meets it on its last round continues. A bot loop that stops under its refusal rule stops
+   the run as `bot did not review head`; do not start step 2. Say in the report whether the body was
+   a refusal or unrecognised (the latter is unverified, not proven unreviewed), and tell the user to
+   clear the cause and request a new review before re-running.
 2. **Adversarial pass, full.** Run `/pr-review-adversarial` in `self` mode against the head the bot
    loop settled, never its skip clause (a skill or rule file is not inert). Record the head SHA its
    Phase 0 pinned (the pass SHA). It must equal your local `HEAD`: Phase 0 pins whatever the remote
    head is, so if someone else pushed, the pin silently moves to their commit while your local
    validation covers yours. On a mismatch, stop as `head moved externally` and fix nothing. Compare
-   `baseRefName` with the one recorded at step 1 before dispatching; a mismatch starts a new cycle
-   (see below the table). Keep it with the pass SHA: the diff under review depends on the base as
-   well as the head.
+   `baseRefName` with the one recorded at the start of this cycle before dispatching; a mismatch
+   starts a new cycle (see below the table). Keep the recorded `baseRefName` with the pass SHA: the
+   diff under review depends on the base as well as the head.
    Dispatch it as that skill specifies: Phase 1b and Phase 2 are fresh-context `pr-code-reviewer`
    instances, so the review is not your own authorship-biased read. The pass counts only with its
    Phase 3 table, the counts of candidates in and findings out, and one adjudicated row per
    candidate; a missing table or an unadjudicated candidate is re-dispatched once, then stops the
    run as `adversarial incomplete`. Fix the survivors (regression test first), run the full
    validated gate, and push, applying the Security exception below before any fix, push or reply.
-   Three failed rounds of the local gate stop the run as `local gate red`.
 3. **Settle the push.** After every push, poll up to 60 seconds until `headRefOid` equals local
    `HEAD`; stop as `head not settled` if it never does, since a lagging read would equal the pass
    SHA by accident.
@@ -501,6 +511,7 @@ new cycle starts at step 1.
    | --- | --- |
    | `headRefOid` is not the pass SHA, for any reason (your fixes, a CI fix, someone else's push), or `baseRefName` differs from the one recorded with it (a retarget adds commits nobody reviewed) | If the head is not your local `HEAD`, stop as `head moved externally`; otherwise new cycle at step 1, both passes again |
    | Detector at the pass SHA exits `3` | Retry once on the next poll, then stop as `bot detector failing` |
+   | Detector prints a `NOTE:` with `pending none`, and no finding is undispositioned | Stop as `bot did not review head` |
    | Detector exits `2` (a description or title edit, or no review at head) | New cycle |
    | Detector exits `1` with an undispositioned finding | New cycle |
    | CI red | When the failure also reproduces on the default branch, or the job log shows a cause outside this PR's diff (quote that log line in the report), stop as `CI red`; otherwise fix, then new cycle |
@@ -511,12 +522,14 @@ new cycle starts at step 1.
    | Anything else | Stop as `stopped: <reason>` |
 
    Each new cycle counts toward `max_cycles`. The detector does not see a base change, so after a
-   retarget with no new push, and unless the bot pass is skipped, make one Copilot re-request before
-   reading the detector (if a request is already pending, let it land first, then re-request); the
-   new request makes the old review read as exit `2`. A bot request pending for 30 minutes, measured
-   from its `ReviewRequestedEvent`, stops the run as `bot request stalled`; tell the user to remove
-   the request or wait for it before re-running. When the bot loop ends at `max_rounds` with a
-   request still pending, report `max_rounds`, the request's age and the same advice.
+   retarget with no new push, and unless the bot pass is skipped, read the detector: if it prints a
+   `NOTE:`, do not re-request (step 1 stops the run, or waits on a pending request); otherwise make
+   one Copilot re-request (if a request is already pending, let it land first, then re-request) and
+   read it again; the new request makes the old review read as exit `2`. A bot request pending for
+   30 minutes, measured from its `ReviewRequestedEvent`, stops the run as `bot request stalled`;
+   tell the user to remove the request or wait for it before re-running. When the bot loop ends at
+   `max_rounds` with a request still pending, report `max_rounds`, the request's age and the same
+   advice.
 
 ### Converged
 
@@ -526,9 +539,9 @@ of these hold:
 - The adversarial pass left no survivor needing a commit, and every survivor or decline is
   dispositioned.
 - When the bot pass ran: the bot loop terminated with exit `0`, or with exit `1` whose findings are
-  all dispositioned (the bot loop's own Termination rule: no unresolved findings you judge valid).
-  When it was skipped, this bullet does not apply; the state is still `converged` and the
-  report says the bot pass was skipped.
+  all dispositioned (the bot loop's own Termination rule: no unresolved findings you judge valid),
+  and the detector printed no `NOTE:` at that head. When it was skipped, this bullet does not apply;
+  the state is still `converged` and the report says the bot pass was skipped.
 - CI is settled per `/pickup` Phase 3: green, or nothing ran for this head and that is recorded.
 
 Consume the bot loop's three-state result, never a boolean. **`not-applicable` is not converged**:
@@ -544,14 +557,14 @@ report, not a failure to retry. A run that converges on its last allowed cycle i
 
 ### Differences from pickup
 
-- **Records:** CI state, bot-skip evidence and "nothing ran" evidence go in the readiness report or
-  a PR comment, never the PR description. A description edit after the latest Copilot request reads
-  as exit `2` and would force an extra cycle. A cancel re-run needs no record: before re-running,
-  read `gh run list --commit <sha> --limit 100 --json databaseId,attempt` for every run on this
-  head; an `attempt` above 1 on any of them means this head's one re-run is spent, so count the
-  cancelled run as red. A failed read, or a result that fills the limit (the page may have cut off
-  an earlier re-run), is `CI unknown`. `attempt` belongs to one run, so the check must cover all of
-  the head's runs, not only the one being re-run.
+- **Records:** CI state, bot-skip evidence, refusal evidence and "nothing ran" evidence go in the
+  readiness report or a PR comment, never the PR description. A description edit after the latest
+  Copilot request reads as exit `2` and would force an extra cycle. A cancel re-run needs no record:
+  before re-running, read `gh run list --commit <sha> --limit 100 --json databaseId,attempt` for
+  every run on this head; an `attempt` above 1 on any of them means this head's one re-run is spent,
+  so count the cancelled run as red. A failed read, or a result that fills the limit (the page may
+  have cut off an earlier re-run), is `CI unknown`. `attempt` belongs to one run, so the check must
+  cover all of the head's runs, not only the one being re-run.
 - **Pushes:** pickup stops pushing once a PR is no longer a draft. This mode pushes to a draft or a
   ready PR, but stops at preflight when a human other than the author has reviewed it.
 - **Security finding in the PR's own diff:** stop and ask (see Security exception), rather than fix.
@@ -592,19 +605,20 @@ never on GitHub. A cleared finding then counts as dispositioned for the bot loop
 compare table and Converged, and stays cleared for the same path and claim in later reviews while
 the code it names is unchanged; otherwise stop again. An instruction to fix is not a clear: for a
 finding in the PR's own diff, fix it and, when it has a thread, post the usual `:zap: <hash>` reply
-with nothing about the issue.
+with nothing about the issue. For code that predates the diff, do not fix it in this PR, since the
+commit would disclose it: tell the user it needs its own private fix, and stay stopped until they
+clear the finding for this run.
 
 ### Readiness report
 
 Always emit one:
 
 - Cycles run, the last reviewed head SHA and the current head (with any commits neither pass
-  reviewed), and the terminating state: `converged`, `max_cycles`, `max_rounds`,
-  `adversarial incomplete`, `bot detector failing`, `bot pass failed`, `bot request stalled`,
-  `human review started`, `CI red`, `CI wait spent`, `CI unknown`, `head not settled`,
-  `head moved externally`, `local gate red`, `preflight failed`, `reference conflict`,
-  `security stop`, or `stopped: <reason>` for any other stop. Report "bot pass skipped"
-  separately.
+  reviewed), and the terminating state: `converged`, `max_cycles`, `max_rounds`, `adversarial
+  incomplete`, `bot detector failing`, `bot pass failed`, `bot request stalled`, `human review
+  started`, `bot did not review head`, `CI red`, `CI wait spent`, `CI unknown`, `head not settled`,
+  `head moved externally`, `local gate red`, `preflight failed`, `reference conflict`, `security
+  stop`, or `stopped: <reason>` for any other stop. Report "bot pass skipped" separately.
 - CI state at that head.
 - Findings by pass, accepted, declined and deferred, **split by surface**: code against procedure
   (`SKILL.md`, rule, agent definition, `README`, `CLAUDE.md`).
