@@ -443,7 +443,9 @@ own opt-in (see Merge).
 
 Before the first cycle, stop and report as `preflight failed` if any of these fail: the PR is `OPEN`
 and not from a fork; the current branch is `headRefName`, or its upstream is `<remote>/<headRefName>`
-(a worktree branch usually has a different name); every fetch and push URL of that `<remote>`
+(a worktree branch usually has a different name); `<remote>` is the upstream's remote in the second
+case, otherwise a remote whose fetch and push URLs all resolve to the PR's repository (`origin` if
+it qualifies, else any that does; none fails); every fetch and push URL of that `<remote>`
 (`git remote get-url --all` and `--push --all`) resolves to the PR's repository, under either
 alternative, so no push can land on a fork; the tree is clean; local `HEAD` equals `headRefOid`; and
 no human other than the PR author has submitted a review. Read
@@ -597,9 +599,13 @@ at all: no reply, comment or issue. Stop and tell the user. A security finding i
 also stops the run before any fix, push or reply: tell the user and continue only on their reply,
 with a neutral commit message when they say to fix it. This differs from `/pickup`, which fixes
 such a finding in place. Apply it whatever the Phase 2 verdict says, and tell the user the verdict.
-The run continues once the user clears a named finding (path and claim) in this session, or names
-it when invoking a later run; it still writes nothing to GitHub about it. A cleared bot finding
-that has a thread still blocks merge check 3.
+The run continues once the user clears a named finding (path and claim: continue without a fix) in
+this session, or names it when invoking a later run. Record the clear in the readiness report only,
+never on GitHub. A cleared finding then counts as dispositioned for the bot loop's step 1, the
+compare table and Converged, and stays cleared for the same path and claim in later reviews while
+the code it names is unchanged; otherwise stop again. It always refuses merge (check 5), so the
+user merges by hand. An instruction to fix is not a clear: for a finding in the PR's own diff, fix
+it and, when it has a thread, post the usual `:zap: <hash>` reply with nothing about the issue.
 
 ### Readiness report
 
@@ -630,8 +636,10 @@ Never request human review on your own initiative; the report ends the workflow.
 
 Refuse, and say which check failed, when any of these fails (the bot loop deliberately leaves them
 to this mode). A check that needs confirmation is a refusal: report it and stop. If the user then
-confirms that specific check in this session, re-run all the checks and continue. Neither `merge`
-nor the label counts as that confirmation.
+confirms that specific check in this session, re-run all the checks and continue. Only these can
+be confirmed: the listed ids in check 4 (the author's own included), the keyword hits in check 6,
+and "nothing ran" in check 7. Every other refusal stands until the state it read changes. Neither
+`merge` nor the label counts as that confirmation.
 
 1. **Authorization.** `merge` was passed, or the label is present and its latest `LabeledEvent`
    actor is you (`gh api user --jq .login`), and the PR is yours.
@@ -654,8 +662,10 @@ nor the label counts as that confirmation.
 4. **Human objections.** Refuse on any conversation comment, non-empty review body or thread reply
    that this run did not post, from a human other than the author, whatever its age, until the user
    confirms the listed ids. From the author, refuse only when it is newer than the authorization.
-   The authorization time is the latest `LabeledEvent` for the label, or the invocation time when
-   `merge` was passed; the later wins when both are present. Record the ids of everything this run
+   The authorization time is the invocation time when `merge` was passed, or the latest
+   `LabeledEvent` when the label is present and that event's actor is you (check 1's condition);
+   the later wins when both count. A label that fails that condition never sets it. Record the
+   ids of everything this run
    posts. Replies from an earlier run count too, because a `:zap:` prefix is also typed by hand: the
    refusal lists the ids, and the remedy is for the user to remove and re-apply the label (never
    touch it yourself) or invoke with `merge`. Tell bots from humans by the API account type, never
@@ -663,7 +673,8 @@ nor the label counts as that confirmation.
 5. **Open doubts.** Refuse when the report holds any of: a finding left as a question to the
    author; an unadjudicated finding; a finding judged real at blocking or should-fix that was
    neither fixed nor deferred to an owning issue; a deferred blocking finding; an open risk or
-   unverified claim about this PR's own behavior. These do not refuse, unless they also match an item
+   unverified claim about this PR's own behavior; a security finding the user cleared without a fix,
+   whatever its verdict, severity or thread. These do not refuse, unless they also match an item
    above: refuted findings, any nit (dismissed, declined or deferred, logged or not), should-fix
    deferrals logged on an owning issue, and the standing statement of what the bot pass covered.
 6. **Closing keywords.** Check the PR title, body, every commit message, `closingIssuesReferences`,
@@ -684,8 +695,8 @@ nor the label counts as that confirmation.
 Immediately before the merge command, do one final pass with no waiting: re-read checks 1 to 7 and
 run the detector once. Refuse if any check fails now, or if the detector exits `2` or `3`, or exits
 `1` with an undispositioned finding. A confirmation given earlier stands only while what it covered
-is unchanged (the same head, the same keyword hits, the same "nothing ran" result, the same
-review requests); otherwise refuse, and do not ask again.
+is unchanged (the same head, the same listed comment ids, the same keyword hits, the same "nothing
+ran" result); otherwise refuse, and do not ask again.
 
 Merge with `gh pr merge <n> --match-head-commit <sha>`, the chosen `merge_method`, and for squash or
 merge an explicit `--subject` and `--body-file` holding the text you grepped. For squash, end the
